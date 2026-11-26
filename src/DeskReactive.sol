@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {AbstractReactive} from "reactive-lib/abstract-base/AbstractReactive.sol";
+import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {SaleVault} from "./SaleVault.sol";
+import {OrderStatus, ReviewReason, RouteClass, RoutePolicy} from "./RoutePolicy.sol";
+
+contract DeskReactive is AbstractReactive {
+    error InvalidEndpoints();
+
+    uint256 public constant SALE_TOPIC = uint256(keccak256("Sale(uint256,address,uint128,uint64)"));
+    uint256 public constant STATE_TOPIC = uint256(keccak256("StateChanged(uint256,uint8)"));
+    uint256 public constant ROUTED_TOPIC = uint256(keccak256("Routed(uint256,uint8,uint16)"));
+    uint128 public constant AUTO_CAP = RoutePolicy.AUTO_CAP;
+    uint16 public constant MIN_CONFIDENCE = RoutePolicy.MIN_CONFIDENCE;
+
+    struct Shadow {
+        uint128 amount;
+        OrderStatus status;
+        bool decided;
+    }
+
+    event ReviewNeeded(uint256 indexed orderId, ReviewReason reason, RouteClass class, uint16 confidence);
+
+    address public immutable desk;
+    address public immutable vault;
+    mapping(uint256 orderId => Shadow shadow) public orders;
+
+    constructor(address desk_, address vault_) {
+        if (desk_ == address(0) || vault_ == address(0) || desk_ == vault_) revert InvalidEndpoints();
+        desk = desk_;
+        vault = vault_;
+        if (!vm) {
+            service.subscribe(
+                RoutePolicy.BASE_CHAIN, vault_, SALE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
+            );
+            service.subscribe(
+                RoutePolicy.BASE_CHAIN, vault_, STATE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
+            );
+            service.subscribe(
+                RoutePolicy.BASE_CHAIN, desk_, ROUTED_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
+            );
+        }
+    }
+
+    function isReactVm() external view returns (bool) {
+        return vm;
+    }
+
+    function react(IReactive.LogRecord calldata log) external override vmOnly {
+        if (log.chain_id != RoutePolicy.BASE_CHAIN || log.topic_1 == 0) return;
+        if (log._contract == vault) {
+            if (log.topic_0 == SALE_TOPIC) _sale(log.topic_1, log.data);
+            if (log.topic_0 == STATE_TOPIC) _state(log.topic_1, log.data);
+        } else if (log._contract == desk && log.topic_0 == ROUTED_TOPIC) {
+            _route(log.topic_1, log.data);
+        }
+    }
+
+    function _sale(uint256 id, bytes calldata data) private {
+        if (data.length != 64) return;
+        (uint256 amount, uint256 supportUntil) = abi.decode(data, (uint256, uint256));
+        if (amount == 0 || amount > type(uint128).max || supportUntil > type(uint64).max) return;
+        Shadow storage order = orders[id];
+        if (order.amount != 0) return;
+        order.amount = uint128(amount);
+        if (order.status == OrderStatus.Missing) order.status = OrderStatus.Open;
+    }
+
+    function _state(uint256 id, bytes calldata data) private {
+        if (data.length != 32) return;
+        uint256 status = abi.decode(data, (uint256));
+        if (status < uint8(OrderStatus.Refunded) || status > uint8(OrderStatus.Settled)) return;
+        Shadow storage order = orders[id];
+        if (
+            order.status == OrderStatus.Missing || order.status == OrderStatus.Open
+                || (order.status == OrderStatus.Redelivered && status == uint8(OrderStatus.Settled))
+        ) {
+            order.status = OrderStatus(status);
+        }
+    }
+
+    function _route(uint256 id, bytes calldata data) private {
+        if (data.length != 64) return;
+        (uint256 classWord, uint256 confidenceWord) = abi.decode(data, (uint256, uint256));
+        if (classWord > uint8(RouteClass.Redeliver) || confidenceWord > RoutePolicy.MAX_CONFIDENCE) return;
+        Shadow storage order = orders[id];
+        if (order.decided) return;
+        order.decided = true;
+        RouteClass class = RouteClass(classWord);
+        uint16 confidence = uint16(confidenceWord);
+
+        if (class == RouteClass.Review) {
+            emit ReviewNeeded(id, ReviewReason.ModelReview, class, confidence);
+        } else if (confidence < MIN_CONFIDENCE) {
+            emit ReviewNeeded(id, ReviewReason.LowConfidence, class, confidence);
+        } else if (order.status == OrderStatus.Missing) {
+            emit ReviewNeeded(id, ReviewReason.MissingSale, class, confidence);
+        } else if (order.status != OrderStatus.Open) {
+            emit ReviewNeeded(id, ReviewReason.NotOpen, class, confidence);
+        } else if (order.amount > AUTO_CAP) {
+            emit ReviewNeeded(id, ReviewReason.AboveCap, class, confidence);
+        } else {
+            bytes memory payload = class == RouteClass.Refund
+                ? abi.encodeCall(SaleVault.refund, (address(0), id))
+                : abi.encodeCall(SaleVault.redeliver, (address(0), id));
+            emit Callback(RoutePolicy.BASE_CHAIN, vault, RoutePolicy.CALLBACK_GAS, payload);
+        }
+    }
+}

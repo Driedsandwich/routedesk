@@ -1,0 +1,552 @@
+{
+  "trainRows": 1008,
+  "testRows": 60,
+  "vocabularySize": 805,
+  "hiddenUnits": 24,
+  "minimumConfidenceBps": 8500,
+  "correct": {
+    "modelClass": 56,
+    "decision": 52,
+    "baseline": 19
+  },
+  "accuracy": {
+    "modelClass": 0.9333333333333333,
+    "decision": 0.8666666666666667,
+    "baseline": 0.31666666666666665
+  },
+  "confusion": {
+    "modelClass": {
+      "review": {
+        "review": 18,
+        "refund": 1,
+        "redeliver": 1
+      },
+      "refund": {
+        "review": 1,
+        "refund": 18,
+        "redeliver": 1
+      },
+      "redeliver": {
+        "review": 0,
+        "refund": 0,
+        "redeliver": 20
+      }
+    },
+    "decision": {
+      "review": {
+        "review": 20,
+        "refund": 0,
+        "redeliver": 0
+      },
+      "refund": {
+        "review": 6,
+        "refund": 14,
+        "redeliver": 0
+      },
+      "redeliver": {
+        "review": 2,
+        "refund": 0,
+        "redeliver": 18
+      }
+    },
+    "baseline": {
+      "review": {
+        "review": 13,
+        "refund": 5,
+        "redeliver": 2
+      },
+      "refund": {
+        "review": 17,
+        "refund": 3,
+        "redeliver": 0
+      },
+      "redeliver": {
+        "review": 17,
+        "refund": 0,
+        "redeliver": 3
+      }
+    }
+  },
+  "predictions": [
+    {
+      "text": "what formats does this shop support",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9967,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "I'd like the funds back in my account",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9973,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "please repay the cost of this download",
+      "label": "refund",
+      "modelClass": "redeliver",
+      "confidence": 6818,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "would you resend my files after the first link expired",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9897,
+      "decision": "redeliver",
+      "baseline": "redeliver"
+    },
+    {
+      "text": "can you supply another download link for this order",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9857,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "the code has not turned up",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9991,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "I'd like you to generate another access code",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9489,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "would you reimburse what I spent on the file",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9710,
+      "decision": "refund",
+      "baseline": "refund"
+    },
+    {
+      "text": "give me back the amount you charged",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9946,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "would you repeat my delivery please",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 5819,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "the first link timed out please deliver a fresh one",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9997,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "could you reverse today's payment for this item",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 7796,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "the package never arrived can you deliver it again",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9974,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "do you still offer vouchers",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9997,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "could you return the money from this sale",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9777,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "please check why I cannot get into the download",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 7520,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "I'd like another download of the file I purchased",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9821,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "help I see a blank screen after payment",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9730,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "cancel my purchase and send back the money",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9302,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "the attachment failed please send one more copy",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9981,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "I am considering a refund but have not decided",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9973,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "can you undo the card charge for me",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 8258,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "can the money I paid be returned to my wallet",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9998,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "please redeliver my download when you can",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9566,
+      "decision": "redeliver",
+      "baseline": "redeliver"
+    },
+    {
+      "text": "please send me a fresh copy of the item",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9998,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "the product is unusable please return the purchase price",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9632,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "the delivery did not work could you send a replacement code",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9821,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "could you help me update my account name",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9319,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "can I have a refund or can you send another copy",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 8467,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "could you share a new link to my purchase",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9674,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "my purchase shows as delivered but nothing came through",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 7762,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "could you send the amount I paid back",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9949,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "I would like you to give back the funds I spent",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9998,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "I was overcharged can you check",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9632,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "the download is nowhere in my inbox",
+      "label": "review",
+      "modelClass": "redeliver",
+      "confidence": 6323,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "please don't refund or send the purchase again",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9936,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "refund me and send the file again please",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 6090,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "can you explain when you resend a link",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 6941,
+      "decision": "review",
+      "baseline": "redeliver"
+    },
+    {
+      "text": "please put the purchase money back in my account",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9997,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "I do not need another copy after all",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 10000,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "can you reissue a valid code for what I purchased",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 7971,
+      "decision": "review",
+      "baseline": "redeliver"
+    },
+    {
+      "text": "can someone check the status of this order",
+      "label": "review",
+      "modelClass": "refund",
+      "confidence": 4662,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "I love the design you used",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 8959,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "is there a refund policy for sale items",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9983,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "I lost the original can you send me a fresh copy",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9676,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "I was charged by mistake and want that payment returned",
+      "label": "refund",
+      "modelClass": "review",
+      "confidence": 6921,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "my order never turned up and I want a refund",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9616,
+      "decision": "refund",
+      "baseline": "refund"
+    },
+    {
+      "text": "try sending over a fresh file",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9398,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "email me a copy of my purchase again please",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9995,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "does this run on a tablet",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9971,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "I found the file please do not redeliver it",
+      "label": "review",
+      "modelClass": "review",
+      "confidence": 9996,
+      "decision": "review",
+      "baseline": "redeliver"
+    },
+    {
+      "text": "I would appreciate getting back what I paid",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9987,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "I paid twice would you credit back the extra payment",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9997,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "can I have a replacement link for the digital product",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9556,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "please credit my wallet back for this sale",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 9988,
+      "decision": "refund",
+      "baseline": "review"
+    },
+    {
+      "text": "I bought the wrong thing and need to get my funds back",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 8213,
+      "decision": "review",
+      "baseline": "review"
+    },
+    {
+      "text": "would you refund the cost to my wallet",
+      "label": "refund",
+      "modelClass": "refund",
+      "confidence": 7216,
+      "decision": "review",
+      "baseline": "refund"
+    },
+    {
+      "text": "would you send me the download a second time",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9752,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "I wiped my inbox could you share the code again",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9974,
+      "decision": "redeliver",
+      "baseline": "review"
+    },
+    {
+      "text": "please let me have the same file one more time",
+      "label": "redeliver",
+      "modelClass": "redeliver",
+      "confidence": 9970,
+      "decision": "redeliver",
+      "baseline": "review"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+.env
+.env.*
+!config/env.sample
+broadcast/
+cache/
+lib/
+node_modules/
+out/
+.tmp/
+.tools/
+.routedesk/
+__pycache__/
+.venv/
