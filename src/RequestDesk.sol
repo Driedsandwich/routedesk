@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {SaleVault} from "./SaleVault.sol";
 import {RouteClass, RoutePolicy} from "./RoutePolicy.sol";

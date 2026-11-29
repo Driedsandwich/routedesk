@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
 import {IOrderDecisions, SaleVault, PurchaseEscrow} from "../src/SaleVault.sol";
 import {RequestDesk} from "../src/RequestDesk.sol";
+import {DeskCallback} from "../src/DeskCallback.sol";
 import {DeskReactive} from "../src/DeskReactive.sol";
 import {RouteClass, OrderStatus, ReviewReason, RoutePolicy} from "../src/RoutePolicy.sol";
 import {MockBilling, MockCallbackProxy, MockSystem} from "./MockTransport.sol";
@@ -31,7 +36,7 @@ contract ExhaustsReceiveGas {
 contract RouteDeskTest is Test {
     VmColdStorage private constant COLD = VmColdStorage(address(uint160(uint256(keccak256("hevm cheat code")))));
     uint256 private constant BASE = 84532;
-    address private constant SYSTEM = 0x0000000000000000000000000000000000fffFfF;
+    address private constant SYSTEM = 0x8888888888888888888888888888888888888888;
     uint256 private constant IGNORE = 0xa65f96fc951c35ead38878e0f0b7a3c744a6f5ccc1476b313353ce31712313ad;
     uint128 private constant SMALL = 0.001 ether;
     bytes32 private constant ITEM = "digital-postcard";
@@ -39,7 +44,7 @@ contract RouteDeskTest is Test {
     bytes32 private constant REQUEST = keccak256("Request(uint256,string)");
     bytes32 private constant ROUTED = keccak256("Routed(uint256,uint8,uint16,uint64,bool)");
     bytes32 private constant STATE = keccak256("StateChanged(uint256,uint8)");
-    bytes32 private constant CALLBACK = keccak256("Callback(uint256,address,uint64,bytes)");
+    bytes32 private constant CALLBACK = keccak256("CallbackRequested(uint256,uint256,address,uint8,uint64)");
     bytes32 private constant REVIEW = keccak256("ReviewNeeded(uint256,uint8,uint8,uint16)");
     address private constant BUYER = address(0xB0B);
     address private constant ROUTER = address(0xA1);
@@ -48,7 +53,7 @@ contract RouteDeskTest is Test {
     SaleVault private vault;
     RequestDesk private desk;
     DeskReactive private rn;
-    DeskReactive private rvm;
+    DeskCallback private recipient;
     MockCallbackProxy private proxy;
     MockSystem private system;
 
@@ -57,55 +62,90 @@ contract RouteDeskTest is Test {
         vm.deal(BUYER, 5 ether);
         vm.deal(address(this), 5 ether);
         proxy = new MockCallbackProxy();
-        vault = new SaleVault(address(proxy));
+        vault = new SaleVault();
         desk = new RequestDesk(vault, ROUTER);
-        vault.setDesk(IOrderDecisions(address(desk)));
-        vault.setPurchaseAllowance(BUYER, 10);
-        rvm = new DeskReactive(address(desk), address(vault));
 
         vm.etch(SYSTEM, address(new MockSystem()).code);
         system = MockSystem(payable(SYSTEM));
         rn = new DeskReactive(address(desk), address(vault));
+        recipient = new DeskCallback(IPayable(payable(address(proxy))), address(rn), vault);
+        vault.setDesk(IOrderDecisions(address(desk)));
+        vault.setCallbackRecipient(address(recipient));
+        rn.setCallbackRecipient(address(recipient));
+        vault.setPurchaseAllowance(BUYER, 10);
     }
 
-    function testOnlyNetworkInstanceSubscribesWithExactFilters() public view {
-        assertFalse(rn.isReactVm());
-        assertTrue(rvm.isReactVm());
+    function testOmniSubscribesWithExactFilters() public view {
         assertEq(system.subscriptionCount(address(rn)), 3);
-        assertEq(system.subscriptionCount(address(rvm)), 0);
         checkFilter(0, address(vault), SALE);
         checkFilter(1, address(vault), STATE);
         checkFilter(2, address(desk), ROUTED);
     }
 
-    function testRuntimeRejectsReactOnNetworkInstance() public {
-        vm.expectRevert(bytes("VM only"));
+    function testOnlySystemCanCallReact() public {
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), SYSTEM));
         rn.react(blankLog());
+    }
+
+    function testCallbackBindingsAreOwnerOnlyAndSetOnce() public {
+        DeskReactive unlinked = new DeskReactive(address(desk), address(vault));
+        vm.expectRevert(DeskReactive.Unauthorized.selector);
+        vm.prank(STRANGER);
+        unlinked.setCallbackRecipient(address(recipient));
+        vm.expectRevert(DeskReactive.InvalidEndpoints.selector);
+        unlinked.setCallbackRecipient(address(0));
+        unlinked.setCallbackRecipient(address(recipient));
+        vm.expectRevert(DeskReactive.InvalidEndpoints.selector);
+        unlinked.setCallbackRecipient(STRANGER);
+
+        SaleVault newVault = new SaleVault();
+        vm.expectRevert(SaleVault.Unauthorized.selector);
+        vm.prank(STRANGER);
+        newVault.setCallbackRecipient(address(recipient));
+        vm.expectRevert(SaleVault.InvalidCallbackRecipient.selector);
+        newVault.setCallbackRecipient(STRANGER);
+        newVault.setCallbackRecipient(
+            address(new DeskCallback(IPayable(payable(address(proxy))), address(rn), newVault))
+        );
+        vm.expectRevert(SaleVault.InvalidCallbackRecipient.selector);
+        newVault.setCallbackRecipient(address(recipient));
+    }
+
+    function testMockUnsubscribeRequiresAllSixFields() public {
+        vm.startPrank(address(rn));
+        system.unsubscribe(BASE, address(vault), uint256(SALE), IGNORE, IGNORE, 0);
+        assertEq(system.subscriptionCount(address(rn)), 3);
+        system.unsubscribe(BASE, address(vault), uint256(SALE), IGNORE, IGNORE, IGNORE);
+        vm.stopPrank();
+        assertEq(system.subscriptionCount(address(rn)), 2);
+        (, IReactive.LogRecord memory sale) = newSale(SMALL);
+        vm.expectRevert(MockSystem.NoMatchingSubscription.selector);
+        system.dispatch(address(rn), sale);
     }
 
     function testRefundLoopPaysBuyerDuringCallback() public {
         uint256 id = saleAndRequest(SMALL, "Could you put the purchase money back in my account?");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        assertEq(payload, abi.encodeCall(SaleVault.refund, (address(0), id)));
+        assertEq(payload, abi.encodeCall(DeskCallback.refund, (address(0), id)));
 
         uint256 before = BUYER.balance;
         vm.recordLogs();
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         deliverStateLogs();
-        (, OrderStatus mirrored,,) = rvm.orders(id);
+        (, OrderStatus mirrored,,) = rn.orders(id);
         assertEq(uint8(mirrored), uint8(OrderStatus.Refunded));
         assertEq(BUYER.balance - before, SMALL);
         assertEq(vault.refundCredit(BUYER), 0);
         assertEq(vault.escrowed(), 0);
         assertEq(address(vault.escrow()).balance, 0);
-        assertEq(address(vault).balance, 0);
+        assertEq(address(recipient).balance, 0);
     }
 
     function testRejectingBuyerGetsCreditAndCanClaimToAnotherWallet() public {
         vm.etch(BUYER, address(new RejectsNativeTransfers()).code);
         uint256 id = saleAndRequest(SMALL, "I would like my payment back.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(vault.refundCredit(BUYER), SMALL);
 
         vm.expectRevert(SaleVault.NoRefund.selector);
@@ -129,7 +169,7 @@ contract RouteDeskTest is Test {
         vm.etch(BUYER, address(new ExhaustsReceiveGas()).code);
         uint256 id = saleAndRequest(SMALL, "I would like my payment back.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(vault.refundCredit(BUYER), SMALL);
         assertEq(address(vault.escrow()).balance, SMALL);
     }
@@ -138,19 +178,19 @@ contract RouteDeskTest is Test {
         vm.etch(BUYER, address(new ExhaustsReceiveGas()).code);
         uint256 id = saleAndRequest(SMALL, "I would like my payment back.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        fund(address(vault), 3 wei);
+        fund(address(recipient), 3 wei);
         proxy.configureDelivery(gasLimit - 40_000, 3 wei);
         vm.expectRevert();
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(vault.refundCredit(BUYER), 0);
-        assertEq(proxy.credit(address(vault)), 0);
-        assertEq(address(vault).balance, 3 wei);
+        assertEq(proxy.credit(address(recipient)), 0);
+        assertEq(address(recipient).balance, 3 wei);
 
         proxy.configureDelivery(25_000, 3 wei);
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(vault.refundCredit(BUYER), SMALL);
-        assertEq(proxy.credit(address(vault)), 3 wei);
-        assertEq(address(vault).balance, 0);
+        assertEq(proxy.credit(address(recipient)), 3 wei);
+        assertEq(address(recipient).balance, 0);
     }
 
     function testOnlyMerchantCanGrantFinitePurchasesEvenAfterRefund() public {
@@ -160,7 +200,7 @@ contract RouteDeskTest is Test {
         vault.setPurchaseAllowance(BUYER, 1);
         uint256 id = saleAndRequest(SMALL, "Please refund my purchase.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(vault.purchaseAllowance(BUYER), 0);
         vm.expectRevert(SaleVault.NoPurchaseAllowance.selector);
         vm.prank(BUYER);
@@ -172,7 +212,7 @@ contract RouteDeskTest is Test {
     }
 
     function testDeskBindingCannotBeSetByOthersOrChanged() public {
-        SaleVault unlinked = new SaleVault(address(proxy));
+        SaleVault unlinked = new SaleVault();
         RequestDesk linkedDesk = new RequestDesk(unlinked, ROUTER);
         IOrderDecisions binding = IOrderDecisions(address(linkedDesk));
         vm.expectRevert(SaleVault.Unauthorized.selector);
@@ -213,9 +253,9 @@ contract RouteDeskTest is Test {
     function testExpiredAutomaticRefundBlocksSettlementAndCanBeRecovered() public {
         uint256 id = saleAndRequest(SMALL, "Please refund.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_900)));
-        proxy.setDebt(address(vault), 1 wei);
-        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(vault)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.setDebt(address(recipient), 1 wei);
+        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(recipient)));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
         vault.recoverAutomaticAction(id);
         vm.warp(block.timestamp + vault.SUPPORT_WINDOW() + 1);
@@ -245,16 +285,16 @@ contract RouteDeskTest is Test {
     function testRedeliveryLoopRecordsNewSequenceAndMirrorState() public {
         uint256 id = saleAndRequest(SMALL, "Could you share a new link to my purchase?");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Redeliver, 9_900)));
-        assertEq(payload, abi.encodeCall(SaleVault.redeliver, (address(0), id)));
+        assertEq(payload, abi.encodeCall(DeskCallback.redeliver, (address(0), id)));
 
         vm.recordLogs();
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         deliverStateLogs();
         (,,, OrderStatus status, uint8 deliveries, bytes32 item) = vault.orders(id);
         assertEq(uint8(status), uint8(OrderStatus.Redelivered));
         assertEq(deliveries, 2);
         assertEq(item, ITEM);
-        (, OrderStatus mirrored,,) = rvm.orders(id);
+        (, OrderStatus mirrored,,) = rn.orders(id);
         assertEq(uint8(mirrored), uint8(OrderStatus.Redelivered));
         assertEq(vault.escrowed(), SMALL);
     }
@@ -281,7 +321,7 @@ contract RouteDeskTest is Test {
         uint256 id = saleAndRequest(vault.AUTO_CAP(), "I want a refund.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 8_500)));
         uint256 before = BUYER.balance;
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(BUYER.balance - before, vault.AUTO_CAP());
     }
 
@@ -292,14 +332,17 @@ contract RouteDeskTest is Test {
         );
         vm.expectRevert(SaleVault.AboveAutoCap.selector);
         proxy.deliver(
-            address(vault), RoutePolicy.CALLBACK_GAS, abi.encodeCall(SaleVault.refund, (address(0), id)), address(this)
+            address(recipient),
+            RoutePolicy.CALLBACK_GAS,
+            abi.encodeCall(DeskCallback.refund, (address(0), id)),
+            address(rn)
         );
         vm.expectRevert(SaleVault.AboveAutoCap.selector);
         proxy.deliver(
-            address(vault),
+            address(recipient),
             RoutePolicy.CALLBACK_GAS,
-            abi.encodeCall(SaleVault.redeliver, (address(0), id)),
-            address(this)
+            abi.encodeCall(DeskCallback.redeliver, (address(0), id)),
+            address(rn)
         );
     }
 
@@ -307,20 +350,22 @@ contract RouteDeskTest is Test {
         uint256 id = saleAndRequest(SMALL, "Please return the payment.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_800)));
         uint256 before = BUYER.balance;
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
-        proxy.deliver(address(vault), gasLimit, abi.encodeCall(SaleVault.redeliver, (address(0), id)), address(this));
+        proxy.deliver(
+            address(recipient), gasLimit, abi.encodeCall(DeskCallback.redeliver, (address(0), id)), address(rn)
+        );
         assertEq(BUYER.balance - before, SMALL);
     }
 
     function testDuplicateRedeliveryReverts() public {
         uint256 id = saleAndRequest(SMALL, "Send another copy please.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Redeliver, 9_800)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
     }
 
     function testDuplicateRoutedReplayEmitsNothing() public {
@@ -333,23 +378,25 @@ contract RouteDeskTest is Test {
     function testForgedRoutedAndSaleAndWrongChainOrTopicAreIgnored() public {
         uint256 id = saleAndRequest(SMALL, "Give me my money back.");
         IReactive.LogRecord memory log = route(id, RouteClass.Refund, 9_000);
-        log._contract = STRANGER;
+        log.contractAddress = STRANGER;
         vm.expectRevert(MockSystem.NoMatchingSubscription.selector);
-        system.dispatch(address(rn), rvm, log);
+        system.dispatch(address(rn), log);
         vm.recordLogs();
-        rvm.react(log);
-        log._contract = address(desk);
-        log.chain_id = 11155111;
-        rvm.react(log);
-        log.chain_id = BASE;
-        log.topic_0 = uint256(SALE);
-        rvm.react(log);
-        log.topic_0 = uint256(STATE);
+        vm.startPrank(SYSTEM);
+        rn.react(log);
+        log.contractAddress = address(desk);
+        log.chainId = 11155111;
+        rn.react(log);
+        log.chainId = BASE;
+        log.topic0 = uint256(SALE);
+        rn.react(log);
+        log.topic0 = uint256(STATE);
         log.data = abi.encode(OrderStatus.Settled);
-        rvm.react(log);
+        rn.react(log);
+        vm.stopPrank();
         assertEq(vm.getRecordedLogs().length, 0);
 
-        (, OrderStatus status, bool decided,) = rvm.orders(id);
+        (, OrderStatus status, bool decided,) = rn.orders(id);
         assertEq(uint8(status), uint8(OrderStatus.Open));
         assertFalse(decided);
     }
@@ -381,11 +428,11 @@ contract RouteDeskTest is Test {
         request(id, "I want my money back.");
         routed = route(id, RouteClass.Refund, 9_900);
         IReactive.LogRecord memory stateLog = sale;
-        stateLog.topic_0 = uint256(STATE);
+        stateLog.topic0 = uint256(STATE);
         stateLog.data = abi.encode(OrderStatus.Settled);
         reaction(stateLog);
         // Memory struct assignment aliases; restore the original event.
-        stateLog.topic_0 = uint256(SALE);
+        stateLog.topic0 = uint256(SALE);
         stateLog.data = abi.encode(SMALL, block.timestamp + vault.SUPPORT_WINDOW());
         reaction(stateLog);
         assertReview(reaction(routed), id, ReviewReason.NotOpen, RouteClass.Refund, 9_900);
@@ -394,10 +441,10 @@ contract RouteDeskTest is Test {
     function testSaleReplayCannotChangeAmount() public {
         uint256 id = saleAndRequest(vault.AUTO_CAP() + 1, "Please refund me.");
         IReactive.LogRecord memory duplicate = blankLog();
-        duplicate._contract = address(vault);
-        duplicate.topic_0 = uint256(SALE);
-        duplicate.topic_1 = id;
-        duplicate.topic_2 = uint160(BUYER);
+        duplicate.contractAddress = address(vault);
+        duplicate.topic0 = uint256(SALE);
+        duplicate.topic1 = id;
+        duplicate.topic2 = uint160(BUYER);
         duplicate.data = abi.encode(1, block.timestamp + 1);
         reaction(duplicate);
         assertReview(reaction(route(id, RouteClass.Refund, 9_999)), id, ReviewReason.AboveCap, RouteClass.Refund, 9_999);
@@ -469,37 +516,40 @@ contract RouteDeskTest is Test {
         vm.expectRevert(SaleVault.Unauthorized.selector);
         vm.prank(ROUTER);
         vault.listItem(ITEM, SMALL);
-        vm.expectRevert(bytes("Authorized sender only"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, ROUTER, address(proxy)));
         vm.prank(ROUTER);
-        vault.refund(address(this), 1);
+        recipient.refund(address(rn), 1);
+        vm.expectRevert(SaleVault.Unauthorized.selector);
+        vm.prank(ROUTER);
+        vault.refund(1);
     }
 
-    function testCallbackRequiresBothProxyAndRvmId() public {
+    function testCallbackRequiresBothProxyAndReactiveContract() public {
         uint256 id = saleAndRequest(SMALL, "Could you resend the file?");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Redeliver, 9_900)));
-        vm.expectRevert(bytes("Authorized sender only"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, STRANGER, address(proxy)));
         vm.prank(STRANGER);
-        vault.redeliver(address(this), id);
-        vm.expectRevert(bytes("Authorized RVM ID only"));
-        proxy.deliver(address(vault), gasLimit, payload, STRANGER);
+        recipient.redeliver(address(rn), id);
+        vm.expectRevert(abi.encodeWithSelector(AbstractCallback.CallbackNotAuthorized.selector, STRANGER, address(rn)));
+        proxy.deliver(address(recipient), gasLimit, payload, STRANGER);
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
-        proxy.deliver(address(vault), gasLimit, abi.encodeCall(SaleVault.refund, (address(0), id)), address(this));
+        proxy.deliver(address(recipient), gasLimit, abi.encodeCall(DeskCallback.refund, (address(0), id)), address(rn));
         (,,, OrderStatus status,,) = vault.orders(id);
         assertEq(uint8(status), uint8(OrderStatus.Open));
     }
 
     function testOnlyVendorCanChargeAndEscrowIsIsolatedFromBilling() public {
         saleAndRequest(SMALL, "Please refund.");
-        vm.expectRevert(bytes("Authorized sender only"));
-        vault.pay(1);
-        vm.expectRevert(bytes("Insufficient funds"));
-        proxy.charge(vault, 1);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), address(proxy)));
+        recipient.pay(1);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 1, 0));
+        proxy.charge(recipient, 1);
         PurchaseEscrow escrow = vault.escrow();
         vm.expectRevert(PurchaseEscrow.OnlyVault.selector);
         escrow.release(payable(STRANGER), 1);
-        fund(address(vault), 2 wei);
-        proxy.charge(vault, 2 wei);
-        assertEq(address(vault).balance, 0);
+        fund(address(recipient), 2 wei);
+        proxy.charge(recipient, 2 wei);
+        assertEq(address(recipient).balance, 0);
         assertEq(address(vault.escrow()).balance, SMALL);
     }
 
@@ -532,40 +582,59 @@ contract RouteDeskTest is Test {
         vm.expectRevert(RequestDesk.OrderUnavailable.selector);
         request(other, "Please refund.");
         vm.expectRevert(SaleVault.IneligibleOrder.selector);
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
     }
 
     function testReactiveDebtBlocksTransportUntilCovered() public {
         uint256 id = saleAndRequest(SMALL, "Give me my money back.");
         IReactive.LogRecord memory log = route(id, RouteClass.Refund, 9_000);
         system.setDebt(address(rn), 3 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 3, 0));
         rn.coverDebt();
         vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(rn)));
-        system.dispatch(address(rn), rvm, log);
-        fund(address(rn), 5 wei);
+        system.dispatch(address(rn), log);
+        fund(address(rn), 2 wei);
+        vm.expectRevert(DeskReactive.Unauthorized.selector);
+        vm.prank(STRANGER);
         rn.coverDebt();
+        assertEq(system.debt(address(rn)), 3 wei);
+        system.depositTo{value: 5 wei}(address(rn));
         assertEq(system.debt(address(rn)), 0);
+        assertEq(system.deposits(address(rn)), 5 wei);
+        assertEq(system.credit(address(rn)), 2 wei);
         assertEq(address(rn).balance, 2 wei);
         callback(reaction(log));
+        system.setDebt(address(rn), 1 wei);
+        rn.coverDebt();
+        assertEq(system.debt(address(rn)), 0);
+        assertEq(address(rn).balance, 1 wei);
     }
 
     function testProxyDebtBlocksUntilCoveredWithoutTouchingEscrow() public {
         uint256 id = saleAndRequest(SMALL, "Give me my money back.");
         (uint64 gasLimit, bytes memory payload) = callback(reaction(route(id, RouteClass.Refund, 9_000)));
-        proxy.setDebt(address(vault), 3 wei);
-        vm.expectRevert(bytes("Insufficient funds"));
-        vault.coverDebt();
-        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(vault)));
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
-        fund(address(vault), 4 wei);
-        vault.coverDebt();
-        assertEq(proxy.debt(address(vault)), 0);
-        assertEq(address(vault).balance, 1 wei);
+        proxy.setDebt(address(recipient), 3 wei);
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.InsufficientFunds.selector, 3, 0));
+        recipient.coverDebt();
+        vm.expectRevert(abi.encodeWithSelector(MockBilling.OutstandingDebt.selector, address(recipient)));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
+        proxy.depositTo{value: 4 wei}(address(recipient));
+        assertEq(proxy.debt(address(recipient)), 0);
+        assertEq(proxy.deposits(address(recipient)), 4 wei);
+        assertEq(proxy.credit(address(recipient)), 1 wei);
+        assertEq(address(recipient).balance, 0);
         assertEq(address(vault.escrow()).balance, SMALL);
         uint256 before = BUYER.balance;
-        proxy.deliver(address(vault), gasLimit, payload, address(this));
+        proxy.deliver(address(recipient), gasLimit, payload, address(rn));
         assertEq(BUYER.balance - before, SMALL);
+        fund(address(recipient), 2 wei);
+        proxy.setDebt(address(recipient), 1 wei);
+        vm.expectRevert(DeskCallback.Unauthorized.selector);
+        vm.prank(STRANGER);
+        recipient.coverDebt();
+        recipient.coverDebt();
+        assertEq(proxy.debt(address(recipient)), 0);
+        assertEq(address(recipient).balance, 1 wei);
     }
 
     function testFuzzPolicyBoundaries(uint128 amountSeed, uint16 confidenceSeed, bool refund) public {
@@ -594,21 +663,31 @@ contract RouteDeskTest is Test {
         route(pullId, RouteClass.Refund, 9_900);
         measureRoute("react() refund (local EVM, cold storage)", refundId, refundLog);
         measureRoute("react() redeliver (local EVM, cold storage)", redeliverId, redeliverLog);
-        measureCallback("refund() direct payout (local EVM)", refundId, SaleVault.refund.selector);
-        measureCallback("redeliver() (local EVM)", redeliverId, SaleVault.redeliver.selector);
+        measureCallback("refund() direct payout (local EVM)", refundId, DeskCallback.refund.selector);
+        measureCallback("redeliver() (local EVM)", redeliverId, DeskCallback.redeliver.selector);
         vm.etch(BUYER, address(new ExhaustsReceiveGas()).code);
-        measureCallback("refund() fallback after receive gas exhaustion (local EVM)", pullId, SaleVault.refund.selector);
+        measureCallback(
+            "refund() fallback after receive gas exhaustion (local EVM)", pullId, DeskCallback.refund.selector
+        );
     }
 
     function measureRoute(string memory label, uint256 id, IReactive.LogRecord memory log) private {
-        assertEq(log.topic_1, id);
+        assertEq(log.topic1, id);
         uint256 checkpoint = vm.snapshotState();
         vm.record();
-        rvm.react(log);
-        (bytes32[] memory reads,) = vm.accesses(address(rvm));
+        vm.prank(SYSTEM);
+        rn.react(log);
+        (bytes32[] memory reads,) = vm.accesses(address(rn));
+        (bytes32[] memory mockReads,) = vm.accesses(SYSTEM);
         assertTrue(vm.revertToStateAndDelete(checkpoint));
-        for (uint256 i; i < reads.length; ++i) COLD.coolSlot(address(rvm), reads[i]);
-        rvm.react(log);
+        for (uint256 i; i < reads.length; ++i) {
+            COLD.coolSlot(address(rn), reads[i]);
+        }
+        for (uint256 i; i < mockReads.length; ++i) {
+            COLD.coolSlot(SYSTEM, mockReads[i]);
+        }
+        vm.prank(SYSTEM);
+        rn.react(log);
         emit log_named_uint(label, vm.lastCallGas().gasTotalUsed);
     }
 
@@ -617,15 +696,19 @@ contract RouteDeskTest is Test {
         uint256 checkpoint = vm.snapshotState();
         vm.record();
         vm.prank(address(proxy));
-        (bool success,) = address(vault).call(abi.encodeWithSelector(selector, address(this), id));
+        (bool success,) = address(recipient).call(abi.encodeWithSelector(selector, address(rn), id));
         assertTrue(success);
         (bytes32[] memory reads,) = vm.accesses(address(vault));
         (bytes32[] memory deskReads,) = vm.accesses(address(desk));
         assertTrue(vm.revertToStateAndDelete(checkpoint));
-        for (uint256 i; i < reads.length; ++i) COLD.coolSlot(address(vault), reads[i]);
-        for (uint256 i; i < deskReads.length; ++i) COLD.coolSlot(address(desk), deskReads[i]);
+        for (uint256 i; i < reads.length; ++i) {
+            COLD.coolSlot(address(vault), reads[i]);
+        }
+        for (uint256 i; i < deskReads.length; ++i) {
+            COLD.coolSlot(address(desk), deskReads[i]);
+        }
         vm.prank(address(proxy));
-        (success,) = address(vault).call(abi.encodeWithSelector(selector, address(this), id));
+        (success,) = address(recipient).call(abi.encodeWithSelector(selector, address(rn), id));
         uint256 used = vm.lastCallGas().gasTotalUsed;
         assertTrue(success);
         emit log_named_uint(label, used);
@@ -633,7 +716,9 @@ contract RouteDeskTest is Test {
 
     function asciiText(uint256 length) private pure returns (string memory) {
         bytes memory text = new bytes(length);
-        for (uint256 i; i < length; ++i) text[i] = bytes1("a");
+        for (uint256 i; i < length; ++i) {
+            text[i] = bytes1("a");
+        }
         return string(text);
     }
 
@@ -672,24 +757,29 @@ contract RouteDeskTest is Test {
     }
 
     function blankLog() private view returns (IReactive.LogRecord memory log) {
-        log.chain_id = BASE;
-        log.block_number = block.number;
+        log.chainId = BASE;
+        log.blockNumber = block.number;
     }
 
     function record(Vm.Log memory entry) private view returns (IReactive.LogRecord memory log) {
         log = blankLog();
-        log._contract = entry.emitter;
-        log.topic_0 = uint256(entry.topics[0]);
-        if (entry.topics.length > 1) log.topic_1 = uint256(entry.topics[1]);
-        if (entry.topics.length > 2) log.topic_2 = uint256(entry.topics[2]);
-        if (entry.topics.length > 3) log.topic_3 = uint256(entry.topics[3]);
+        log.contractAddress = entry.emitter;
+        log.topic0 = uint256(entry.topics[0]);
+        if (entry.topics.length > 1) log.topic1 = uint256(entry.topics[1]);
+        if (entry.topics.length > 2) log.topic2 = uint256(entry.topics[2]);
+        if (entry.topics.length > 3) log.topic3 = uint256(entry.topics[3]);
         log.data = entry.data;
+        log.opCode = entry.topics.length;
     }
 
     function reaction(IReactive.LogRecord memory log) private returns (Vm.Log[] memory) {
+        uint256 before = system.callbackCount(address(rn));
         vm.recordLogs();
-        system.dispatch(address(rn), rvm, log);
-        return vm.getRecordedLogs();
+        system.dispatch(address(rn), log);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 expected = logs.length == 1 && logs[0].topics[0] == CALLBACK ? 1 : 0;
+        assertEq(system.callbackCount(address(rn)) - before, expected);
+        return logs;
     }
 
     function deliverStateLogs() private {
@@ -701,13 +791,25 @@ contract RouteDeskTest is Test {
 
     function callback(Vm.Log[] memory logs) private view returns (uint64 gasLimit, bytes memory payload) {
         assertEq(logs.length, 1);
-        assertEq(logs[0].emitter, address(rvm));
+        assertEq(logs[0].emitter, address(rn));
         assertEq(logs[0].topics[0], CALLBACK);
-        assertEq(uint256(logs[0].topics[1]), BASE);
-        assertEq(address(uint160(uint256(logs[0].topics[2]))), address(vault));
-        gasLimit = uint64(uint256(logs[0].topics[3]));
-        assertEq(gasLimit, RoutePolicy.CALLBACK_GAS);
-        payload = abi.decode(logs[0].data, (bytes));
+        assertEq(uint256(logs[0].topics[2]), BASE);
+        assertEq(address(uint160(uint256(logs[0].topics[3]))), address(recipient));
+        (RouteClass class, uint64 loggedGasLimit) = abi.decode(logs[0].data, (RouteClass, uint64));
+        uint256 id = uint256(logs[0].topics[1]);
+        ISystemContract.CallbackConfiguration_V_1_0 memory config =
+            system.callbackRequest(address(rn), system.callbackCount(address(rn)) - 1);
+        assertEq(config.chainId, BASE);
+        assertEq(config.recipient, address(recipient));
+        assertEq(config.gasLimit, RoutePolicy.CALLBACK_GAS);
+        assertEq(config.gasLimit, loggedGasLimit);
+        assertEq(
+            config.payload,
+            class == RouteClass.Refund
+                ? abi.encodeCall(DeskCallback.refund, (address(0), id))
+                : abi.encodeCall(DeskCallback.redeliver, (address(0), id))
+        );
+        return (config.gasLimit, config.payload);
     }
 
     function assertReview(Vm.Log[] memory logs, uint256 id, ReviewReason reason, RouteClass class, uint16 confidence)
@@ -715,7 +817,7 @@ contract RouteDeskTest is Test {
         view
     {
         assertEq(logs.length, 1);
-        assertEq(logs[0].emitter, address(rvm));
+        assertEq(logs[0].emitter, address(rn));
         assertEq(logs[0].topics[0], REVIEW);
         assertEq(uint256(logs[0].topics[1]), id);
         assertEq(logs[0].data, abi.encode(reason, class, confidence));

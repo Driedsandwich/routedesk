@@ -1,6 +1,6 @@
 import { zeroAddress } from 'viem';
-import { blockRanges, openBase, openVmReviews, vaultAbi } from './chain.ts';
-import type { RequestLog, VmReview } from './chain.ts';
+import { blockRanges, openBase, openReactiveReviews, vaultAbi } from './chain.ts';
+import type { RequestLog, ReactiveReview } from './chain.ts';
 import { classes, explain, minimumConfidenceBps } from './model.ts';
 
 const callbackObservationWindow = 600n;
@@ -8,7 +8,7 @@ const orderStatuses = ['missing', 'open', 'refunded', 'redelivered', 'settled'] 
 
 export function createReader() {
   const base = openBase();
-  const vmReviews = openVmReviews();
+  const reactiveReviews = openReactiveReviews();
 
   function snapshot() {
     return base.client.getBlock({ blockTag: 'safe', includeTransactions: false });
@@ -28,7 +28,7 @@ export function createReader() {
     });
   }
 
-  async function inspect(orderId: bigint, at: Snapshot, request?: RequestLog, observed?: VmReview, cap?: bigint) {
+  async function inspect(orderId: bigint, at: Snapshot, request?: RequestLog, observed?: ReactiveReview, cap?: bigint) {
     const [record, route, amountCap] = await Promise.all([
       order(orderId, at),
       base.decision(orderId, at.number),
@@ -45,7 +45,7 @@ export function createReader() {
     let review: { reason: string; source: string; transactionHash?: string } | undefined;
     if (!closedByCallback && request) {
       if (observed && routed && observed.classId === classId && observed.confidenceBps === confidenceBps) {
-        review = { reason: observed.reason, source: 'observed_reactvm', transactionHash: observed.transactionHash };
+        review = { reason: observed.reason, source: 'observed_lasna', transactionHash: observed.transactionHash };
       } else if (routed && classId === 0) {
         review = { reason: 'model_review', source: 'base_policy_projection' };
       } else if (routed && confidenceBps < minimumConfidenceBps) {
@@ -88,7 +88,7 @@ export function createReader() {
       await base.verify();
       const at = await snapshot();
       const [observed, cap] = await Promise.all([
-        vmReviews?.(),
+        reactiveReviews?.(),
         base.client.readContract({ address: base.vault, abi: vaultAbi, functionName: 'AUTO_CAP', blockNumber: at.number }),
       ]);
       const requests: RequestLog[] = [];
@@ -107,7 +107,7 @@ export function createReader() {
       }
       const items = reviews.slice(0, limit);
       return {
-        baseSafeBlock: at.number, reactVmLogsConfigured: Boolean(vmReviews), reactVmLogsAvailable: Boolean(observed), items,
+        baseSafeBlock: at.number, reactiveLogsConfigured: Boolean(reactiveReviews), reactiveLogsAvailable: Boolean(observed), items,
         nextAfterOrderId: reviews.length > limit ? items.at(-1)?.orderId : null,
       };
     },
@@ -118,7 +118,7 @@ export function createReader() {
     async orderState(orderId: bigint) {
       await base.verify();
       const at = await snapshot();
-      const [request, observed] = await Promise.all([findRequest(orderId, at), vmReviews?.(orderId)]);
+      const [request, observed] = await Promise.all([findRequest(orderId, at), reactiveReviews?.(orderId)]);
       const state = await inspect(orderId, at, request, observed?.get(orderId));
       if (!state) return null;
       const accountRefundCreditWei = await base.client.readContract({

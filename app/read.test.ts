@@ -15,7 +15,7 @@ import {
 import type { AbiEvent, Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
-  deskAbi, refundEvent, requestEvent, reviewEvent, routedEvent, saleEvent, vaultAbi,
+  callbackRequestedEvent, deskAbi, refundEvent, requestEvent, reviewEvent, routedEvent, saleEvent, vaultAbi,
 } from './chain.ts';
 import { infer } from './model.ts';
 
@@ -23,6 +23,7 @@ const desk = '0x0000000000000000000000000000000000000123';
 const vault = '0x0000000000000000000000000000000000000234';
 const buyer = '0x0000000000000000000000000000000000000345';
 const reactive = '0x0000000000000000000000000000000000000456';
+const callback = '0x0000000000000000000000000000000000000567';
 const key = `0x${'01'.repeat(32)}` as const;
 const router = privateKeyToAccount(key).address;
 const hash = `0x${'02'.repeat(32)}` as const;
@@ -50,16 +51,29 @@ function syntheticLog<T extends AbiEvent>(event: T, address: Address, orderId: b
   };
 }
 
-function reply(method: string, params: Record<string, unknown>[]) {
+function callbackLog(recipient: Address) {
+  const log = syntheticLog(callbackRequestedEvent, reactive, 4n, encodeAbiParameters(
+    [{ type: 'uint8' }, { type: 'uint64' }], [1, 1_000_000n],
+  ));
+  return {
+    ...log, topics: encodeEventTopics({
+      abi: [callbackRequestedEvent], args: { orderId: 4n, chainId: 84532n, recipient },
+    }),
+  };
+}
+
+function reply(method: string, params: Record<string, unknown>[], path?: string) {
   rpcMethods.add(method);
-  if (method === 'eth_chainId') return toHex(84532);
+  const lasna = path !== '/';
+  if (method === 'eth_chainId') return toHex(lasna ? 5318007 : 84532);
   if (method === 'eth_blockNumber') return '0x19';
   if (method === 'eth_getBlockByNumber' || method === 'eth_getBlockByHash') return block;
   if (method === 'eth_getTransactionReceipt') {
     return {
       transactionHash: hash, blockHash: hash, blockNumber: block.number, from: buyer, to: vault,
       gasUsed: '0x12345', cumulativeGasUsed: '0x12345', effectiveGasPrice: '0x1', status: '0x1',
-      contractAddress: null, logs: [], transactionIndex: '0x0', type: '0x2',
+      contractAddress: null, logs: lasna ? [callbackLog(path === '/wrong-recipient' ? vault : callback)] : [],
+      transactionIndex: '0x0', type: '0x2',
     };
   }
   if (method === 'eth_getLogs') {
@@ -99,13 +113,16 @@ function reply(method: string, params: Record<string, unknown>[]) {
         return log;
       });
     }
-    if (filter.address === reactive && matches(reviewEvent)) {
+    if (lasna && filter.address === reactive && matches(reviewEvent)) {
       return list.filter(({ id }) => id === 3n).map(({ id, text }) => {
         const { classId, confidenceBps } = infer(text);
         return syntheticLog(reviewEvent, reactive, id, encodeAbiParameters(
           [{ type: 'uint8' }, { type: 'uint8' }, { type: 'uint16' }], [3, classId, confidenceBps],
         ));
       });
+    }
+    if (lasna && filter.address === reactive && matches(callbackRequestedEvent)) {
+      return list.some(({ id }) => id === 4n) ? [callbackLog(callback)] : [];
     }
     return [];
   }
@@ -129,6 +146,9 @@ function reply(method: string, params: Record<string, unknown>[]) {
       const decoded = decodeFunctionData({ abi: vaultAbi, data });
       if (decoded.functionName === 'AUTO_CAP') {
         return encodeFunctionResult({ abi: vaultAbi, functionName: 'AUTO_CAP', result: 10_000_000_000_000_000n });
+      }
+      if (decoded.functionName === 'callbackRecipient') {
+        return encodeFunctionResult({ abi: vaultAbi, functionName: 'callbackRecipient', result: callback });
       }
       if (decoded.functionName === 'orders') {
         const row = samples.find(({ id }) => id === decoded.args[0]);
@@ -164,10 +184,10 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
     const { id, method, params = [] } = JSON.parse(input);
     let response;
     try {
-      if (req.url === '/unavailable' && method === 'eth_getLogs') throw Error('ReactVM logs unavailable');
+      if (req.url === '/unavailable' && method === 'eth_getLogs') throw Error('Lasna logs unavailable');
       response = {
         id, jsonrpc: '2.0',
-        result: req.url === '/unavailable' && method === 'eth_getTransactionReceipt' ? null : reply(method, params),
+        result: req.url === '/unavailable' && method === 'eth_getTransactionReceipt' ? null : reply(method, params, req.url),
       };
     } catch (error) {
       response = { id, jsonrpc: '2.0', error: { code: -32603, message: String(error) } };
@@ -188,12 +208,13 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   assert.equal(queue.items[0].explanation.matchesRouted, true);
   assert.equal(queue.items[0].explanation.result.class, 'review');
   assert.equal(queue.nextAfterOrderId, '1');
-  const vmUnavailable = { ...readEnv, VM_REVIEW_RPC_URL: url + '/unavailable', VM_REVIEW_ADDRESS: reactive };
+  const liveEnv = { ...readEnv, LASNA_RPC_URL: url + '/lasna', REACTIVE_ADDRESS: reactive, REACTIVE_FROM_BLOCK: '10' };
+  const lasnaUnavailable = { ...liveEnv, LASNA_RPC_URL: url + '/unavailable' };
   const fallbackQueue = JSON.parse((await exec(process.execPath, [cli, 'queue'], {
-    env: { ...vmUnavailable, VM_REVIEW_FROM_BLOCK: '10' },
+    env: lasnaUnavailable,
   })).stdout);
-  assert.equal(fallbackQueue.reactVmLogsConfigured, true);
-  assert.equal(fallbackQueue.reactVmLogsAvailable, false);
+  assert.equal(fallbackQueue.reactiveLogsConfigured, true);
+  assert.equal(fallbackQueue.reactiveLogsAvailable, false);
   assert.deepEqual(
     fallbackQueue.items.map(({ review }: { review: { reason: string } }) => review.reason),
     ['model_review', 'above_cap', 'buyer_cooldown'],
@@ -206,16 +227,29 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   assert.deepEqual(measurement.outcome, { action: 'refund', paidDirectly: false });
   assert.equal(measurement.routedToCallbackSeconds, '0');
   const fallbackMeasurement = JSON.parse((await exec(process.execPath, [cli, 'measure', '4', hash], {
-    env: vmUnavailable,
+    env: lasnaUnavailable,
   })).stdout);
   assert.equal(fallbackMeasurement.reactionStatus, 'unavailable');
   assert.equal(fallbackMeasurement.reaction, null);
   assert.equal(fallbackMeasurement.callback.hash, measurement.callback.hash);
+  assert.equal(measurement.reactionStatus, 'not_requested');
+  const observedMeasurement = JSON.parse((await exec(process.execPath, [cli, 'measure', '4'], { env: liveEnv })).stdout);
+  assert.equal(observedMeasurement.reactionStatus, 'verified');
+  assert.deepEqual(observedMeasurement.reaction, {
+    hash, blockNumber: '20', transactionGasUsed: '74565', callbackGasLimit: '1000000', action: 'refund',
+  });
+  const byHash = JSON.parse((await exec(process.execPath, [cli, 'measure', '4', hash], { env: liveEnv })).stdout);
+  assert.deepEqual(byHash.reaction, observedMeasurement.reaction);
+  const withoutCallback = JSON.parse((await exec(process.execPath, [cli, 'measure', '3'], { env: liveEnv })).stdout);
+  assert.equal(withoutCallback.reactionStatus, 'not_observed');
+  await assert.rejects(exec(process.execPath, [cli, 'measure', '4', hash], {
+    env: { ...liveEnv, LASNA_RPC_URL: url + '/wrong-recipient' },
+  }), /no matching successful CallbackRequested event/);
 
   const client = new Client({ name: 'routedesk-test', version: '1.0.0' });
   const transport = new StdioClientTransport({
     command: process.execPath, args: [mcp],
-    env: { ...readEnv, VM_REVIEW_RPC_URL: url, VM_REVIEW_ADDRESS: reactive, VM_REVIEW_FROM_BLOCK: '10' },
+    env: liveEnv,
   });
   await client.connect(transport);
   t.after(async () => { await client.close(); });
@@ -233,7 +267,7 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   assert.deepEqual(
     next.items.map((row: { review: { reason: string } }) => row.review.reason), ['above_cap', 'missing_sale', 'buyer_cooldown'],
   );
-  assert.equal(next.items[1].review.source, 'observed_reactvm');
+  assert.equal(next.items[1].review.source, 'observed_lasna');
   const explanation = await call('route_explain', { orderId: '3' });
   assert.equal(explanation.explanation.matchesRouted, true);
   assert.equal(explanation.explanation.result.class, 'redeliver');

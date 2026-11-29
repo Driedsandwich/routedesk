@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {AbstractCallback} from "reactive-lib/abstract-base/AbstractCallback.sol";
 import {OrderStatus, RouteClass, RoutePolicy} from "./RoutePolicy.sol";
 
 interface IOrderDecisions {
@@ -9,7 +8,7 @@ interface IOrderDecisions {
     function automaticAction(uint256 orderId) external view returns (RouteClass);
 }
 
-/// @dev Keeps purchase funds out of AbstractPayer's native billing balance.
+/// @dev Holds purchase funds and refund credits for the vault.
 contract PurchaseEscrow {
     error OnlyVault();
     error TransferFailed();
@@ -36,13 +35,13 @@ contract PurchaseEscrow {
     }
 }
 
-contract SaleVault is AbstractCallback {
+contract SaleVault {
     error Unauthorized();
     error InvalidSale();
     error IneligibleOrder();
     error AboveAutoCap();
     error NoRefund();
-    error InvalidProxy();
+    error InvalidCallbackRecipient();
     error InvalidDesk();
     error NoPurchaseAllowance();
     error PendingAutomaticAction();
@@ -70,6 +69,7 @@ contract SaleVault is AbstractCallback {
     address public immutable merchant;
     PurchaseEscrow public immutable escrow;
     IOrderDecisions public desk;
+    address public callbackRecipient;
     uint256 public nextOrderId = 1;
     uint256 public escrowed;
     uint256 public totalRefundCredits;
@@ -78,8 +78,7 @@ contract SaleVault is AbstractCallback {
     mapping(address buyer => uint256 amount) public refundCredit;
     mapping(address buyer => uint256 remaining) public purchaseAllowance;
 
-    constructor(address proxy) payable AbstractCallback(proxy) {
-        if (proxy == address(0)) revert InvalidProxy();
+    constructor() {
         merchant = msg.sender;
         escrow = new PurchaseEscrow();
     }
@@ -89,11 +88,21 @@ contract SaleVault is AbstractCallback {
         _;
     }
 
+    modifier onlyCallbackRecipient() {
+        if (msg.sender != callbackRecipient) revert Unauthorized();
+        _;
+    }
+
     function setDesk(IOrderDecisions desk_) external onlyMerchant {
         if (address(desk) != address(0) || address(desk_).code.length == 0 || desk_.vault() != address(this)) {
             revert InvalidDesk();
         }
         desk = desk_;
+    }
+
+    function setCallbackRecipient(address recipient) external onlyMerchant {
+        if (callbackRecipient != address(0) || recipient.code.length == 0) revert InvalidCallbackRecipient();
+        callbackRecipient = recipient;
     }
 
     function setPurchaseAllowance(address buyer, uint256 remaining) external onlyMerchant {
@@ -128,7 +137,7 @@ contract SaleVault is AbstractCallback {
         return (order.buyer, order.status == OrderStatus.Open && block.timestamp <= order.supportUntil, order.amount);
     }
 
-    function refund(address rvmId, uint256 orderId) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function refund(uint256 orderId) external onlyCallbackRecipient {
         _refund(orderId, _callbackOrder(orderId, RouteClass.Refund));
     }
 
@@ -144,7 +153,7 @@ contract SaleVault is AbstractCallback {
         emit RefundCompleted(orderId, order.buyer, order.amount, paidDirectly);
     }
 
-    function redeliver(address rvmId, uint256 orderId) external authorizedSenderOnly rvmIdOnly(rvmId) {
+    function redeliver(uint256 orderId) external onlyCallbackRecipient {
         _redeliver(orderId, _callbackOrder(orderId, RouteClass.Redeliver));
     }
 

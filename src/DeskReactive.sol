@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
-import {AbstractReactive} from "reactive-lib/abstract-base/AbstractReactive.sol";
-import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
-import {SaleVault} from "./SaleVault.sol";
+import {AbstractReactive} from "@reactive/src/base/AbstractReactive.sol";
+import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {DeskCallback} from "./DeskCallback.sol";
 import {OrderStatus, ReviewReason, RouteClass, RoutePolicy} from "./RoutePolicy.sol";
 
 contract DeskReactive is AbstractReactive {
     error InvalidEndpoints();
+    error Unauthorized();
 
     uint256 public constant SALE_TOPIC = uint256(keccak256("Sale(uint256,address,uint128,uint64)"));
     uint256 public constant STATE_TOPIC = uint256(keccak256("StateChanged(uint256,uint8)"));
@@ -23,40 +24,48 @@ contract DeskReactive is AbstractReactive {
     }
 
     event ReviewNeeded(uint256 indexed orderId, ReviewReason reason, RouteClass class, uint16 confidence);
+    event CallbackRequested(
+        uint256 indexed orderId, uint256 indexed chainId, address indexed recipient, RouteClass class, uint64 gasLimit
+    );
 
+    address public immutable owner;
     address public immutable desk;
     address public immutable vault;
+    address public callbackRecipient;
     mapping(uint256 orderId => Shadow shadow) public orders;
     mapping(address buyer => mapping(uint256 day => bool used)) private automaticDays;
 
     constructor(address desk_, address vault_) payable {
         if (desk_ == address(0) || vault_ == address(0) || desk_ == vault_) revert InvalidEndpoints();
+        owner = msg.sender;
         desk = desk_;
         vault = vault_;
-        if (!vm) {
-            service.subscribe(
-                RoutePolicy.BASE_CHAIN, vault_, SALE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
-            );
-            service.subscribe(
-                RoutePolicy.BASE_CHAIN, vault_, STATE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
-            );
-            service.subscribe(
-                RoutePolicy.BASE_CHAIN, desk_, ROUTED_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE
-            );
-        }
+        SYSTEM.subscribe(RoutePolicy.BASE_CHAIN, vault_, SALE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE);
+        SYSTEM.subscribe(RoutePolicy.BASE_CHAIN, vault_, STATE_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE);
+        SYSTEM.subscribe(RoutePolicy.BASE_CHAIN, desk_, ROUTED_TOPIC, REACTIVE_IGNORE, REACTIVE_IGNORE, REACTIVE_IGNORE);
     }
 
-    function isReactVm() external view returns (bool) {
-        return vm;
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
+        _;
     }
 
-    function react(IReactive.LogRecord calldata log) external override vmOnly {
-        if (log.chain_id != RoutePolicy.BASE_CHAIN || log.topic_1 == 0) return;
-        if (log._contract == vault) {
-            if (log.topic_0 == SALE_TOPIC) _sale(log.topic_1, log.topic_2, log.data);
-            if (log.topic_0 == STATE_TOPIC) _state(log.topic_1, log.data);
-        } else if (log._contract == desk && log.topic_0 == ROUTED_TOPIC) {
-            _route(log.topic_1, log.data);
+    function setCallbackRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0) || callbackRecipient != address(0)) revert InvalidEndpoints();
+        callbackRecipient = recipient;
+    }
+
+    function coverDebt() external onlyOwner {
+        _coverDebt();
+    }
+
+    function react(LogRecord calldata log_) external override onlySystem {
+        if (log_.chainId != RoutePolicy.BASE_CHAIN || log_.topic1 == 0) return;
+        if (log_.contractAddress == vault) {
+            if (log_.topic0 == SALE_TOPIC) _sale(log_.topic1, log_.topic2, log_.data);
+            if (log_.topic0 == STATE_TOPIC) _state(log_.topic1, log_.data);
+        } else if (log_.contractAddress == desk && log_.topic0 == ROUTED_TOPIC) {
+            _route(log_.topic1, log_.data);
         }
     }
 
@@ -112,11 +121,21 @@ contract DeskReactive is AbstractReactive {
         } else if (automatic == 0 || automaticDays[order.buyer][day]) {
             emit ReviewNeeded(id, ReviewReason.BuyerCooldown, class, confidence);
         } else {
+            address recipient = callbackRecipient;
+            if (recipient == address(0)) revert InvalidEndpoints();
             automaticDays[order.buyer][day] = true;
             bytes memory payload = class == RouteClass.Refund
-                ? abi.encodeCall(SaleVault.refund, (address(0), id))
-                : abi.encodeCall(SaleVault.redeliver, (address(0), id));
-            emit Callback(RoutePolicy.BASE_CHAIN, vault, RoutePolicy.CALLBACK_GAS, payload);
+                ? abi.encodeCall(DeskCallback.refund, (address(0), id))
+                : abi.encodeCall(DeskCallback.redeliver, (address(0), id));
+            SYSTEM.requestCallbackV_1_0(
+                ISystemContract.CallbackConfiguration_V_1_0({
+                    chainId: RoutePolicy.BASE_CHAIN,
+                    recipient: recipient,
+                    gasLimit: RoutePolicy.CALLBACK_GAS,
+                    payload: payload
+                })
+            );
+            emit CallbackRequested(id, RoutePolicy.BASE_CHAIN, recipient, class, RoutePolicy.CALLBACK_GAS);
         }
     }
 }

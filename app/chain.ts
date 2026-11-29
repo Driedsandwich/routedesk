@@ -12,6 +12,7 @@ export const deskAbi = parseAbi([
 ]);
 export const vaultAbi = parseAbi([
   'function AUTO_CAP() view returns (uint128)',
+  'function callbackRecipient() view returns (address)',
   'function supportOpen(uint256 orderId) view returns (address buyer, bool open, uint128 amount)',
   'function orders(uint256 orderId) view returns (address buyer, uint128 amount, uint64 supportUntil, uint8 status, uint8 deliveries, bytes32 item)',
   'function refundCredit(address buyer) view returns (uint256)',
@@ -23,7 +24,7 @@ export const deliveryEvent = parseAbiItem('event Delivery(uint256 indexed orderI
 export const refundEvent = parseAbiItem('event RefundCompleted(uint256 indexed orderId, address indexed buyer, uint128 amount, bool paidDirectly)');
 export const recoveryEvent = parseAbiItem('event AutomaticActionRecovered(uint256 indexed orderId, uint8 classId)');
 export const reviewEvent = parseAbiItem('event ReviewNeeded(uint256 indexed orderId, uint8 reason, uint8 classId, uint16 confidence)');
-export const callbackEvent = parseAbiItem('event Callback(uint256 indexed chainId, address indexed target, uint64 indexed gasLimit, bytes payload)');
+export const callbackRequestedEvent = parseAbiItem('event CallbackRequested(uint256 indexed orderId, uint256 indexed chainId, address indexed recipient, uint8 classId, uint64 gasLimit)');
 export const reviewReasons = ['model_review', 'low_confidence', 'above_cap', 'missing_sale', 'not_open', 'buyer_cooldown'] as const;
 
 export function env(name: string) {
@@ -87,25 +88,37 @@ export function openBase() {
 export type Base = ReturnType<typeof openBase>;
 export type RequestLog = Awaited<ReturnType<Base['requests']>>[number];
 
-export type VmReview = {
+export type ReactiveReview = {
   reason: typeof reviewReasons[number];
   transactionHash: Hash;
   classId: number;
   confidenceBps: number;
 };
 
-export function openVmReviews() {
-  if (!['VM_REVIEW_RPC_URL', 'VM_REVIEW_ADDRESS', 'VM_REVIEW_FROM_BLOCK'].some((key) => process.env[key])) return;
-  const url = env('VM_REVIEW_RPC_URL');
-  const address = envAddress('VM_REVIEW_ADDRESS');
-  const from = parseUint(env('VM_REVIEW_FROM_BLOCK'), 'VM_REVIEW_FROM_BLOCK');
-  const client = createPublicClient({ transport: http(url), cacheTime: 0 });
+export function openLasna() {
+  const client = createPublicClient({ transport: http(env('LASNA_RPC_URL')), cacheTime: 0 });
+  const address = envAddress('REACTIVE_ADDRESS');
+  const fromBlock = process.env.REACTIVE_FROM_BLOCK
+    ? parseUint(process.env.REACTIVE_FROM_BLOCK, 'REACTIVE_FROM_BLOCK') : undefined;
+
+  async function verify() {
+    if (await client.getChainId() !== 5318007) throw new Error('Lasna RPC must serve chain 5318007.');
+  }
+
+  return { client, address, fromBlock, verify };
+}
+
+export function openReactiveReviews() {
+  if (!process.env.REACTIVE_FROM_BLOCK) return;
+  const { client, address, fromBlock, verify } = openLasna();
+  if (fromBlock === undefined) return;
 
   return async function observed(orderId?: bigint) {
-    const found = new Map<bigint, VmReview>();
+    const found = new Map<bigint, ReactiveReview>();
     try {
+      await verify();
       const latest = await client.getBlockNumber();
-      for (const range of blockRanges(from, latest)) {
+      for (const range of blockRanges(fromBlock, latest)) {
         const logs = await client.getLogs({ ...range, address, event: reviewEvent, args: { orderId }, strict: true });
         for (const log of logs) {
           const reason = reviewReasons[log.args.reason];

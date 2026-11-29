@@ -2,8 +2,8 @@
 
 ## Before recording
 
-1. Install the pinned dependencies and export the testnet RPCs, deployer key, router address, and constructor funding amounts from the [deployment instructions](../README.md#deploy-on-the-requested-testnets). Use the same deployer on Base and Lasna.
-2. Run `forge script script/Deploy.s.sol:DeployBase` and `forge script script/Deploy.s.sol:DeployLasna` with their respective RPC URLs and `--broadcast`. Export the Base addresses and starting block before running the Lasna stage. If a script fails during simulation, check its receipts. For a stage without mined deployments, use `./script/DeployCreate.sh base` or `./script/DeployCreate.sh lasna`. These commands use `forge create --broadcast` with constructor funding. Export the addresses they print. Verify that the vault points to the desk and that the Lasna subscription is active before allowing purchases.
+1. Install the pinned dependencies and export the testnet RPCs, deployer key, router address, and both provider deposit amounts from the [deployment instructions](../README.md#testnet-deployment).
+2. Run `./script/deploy-omni.sh` and export the contract addresses and starting blocks from `deployments/lasna-omni.json`. Verify the manifest reports `complete` before granting purchases. If the script stopped, use its saved stage receipts and any printed deployment hashes to locate the last confirmed step.
 3. List a digital SKU costing at most 0.01 ETH. Give each of two controlled buyer addresses one purchase for the automatic paths. Grant one additional purchase for the review path if needed. Check contract funding and clear any debt.
 4. On deployment day, record the number and timestamp of the latest and safe Base blocks. Run the sample twice if the heads advance between calls.
 
@@ -29,8 +29,8 @@
 
 These three example sentences were checked against the local model and are absent from the training and evaluation sets after tokenization. Put deployment addresses, chain IDs, and observed transaction hashes in the submission.
 
-## When ReactVM data is unavailable
+## When Lasna data is unavailable
 
-Run `npm run --silent measure -- "$ORDER_ID"` for the Base sale, request, route, destination receipt, and timestamps. If the ReactVM receipt is available, append its transaction hash and set the Reactive address. If the receipt is unavailable, use the Base `RefundCompleted` event or sequence-two `Delivery` as destination evidence. For review, use `routedesk queue` to show the Base policy projection and label it as such. Leave the ReactVM receipt and gas absent when they cannot be verified.
+Run `npm run --silent measure -- "$ORDER_ID"` for the Base sale, request, route, destination receipt, and timestamps. With the Lasna RPC, Reactive address, and deployment block configured, the command also searches for `CallbackRequested`. If you already have the Lasna reaction hash, append it to the command. Use the Base `RefundCompleted` event or sequence-two `Delivery` as destination evidence. For review, use `routedesk queue` and label Base policy projections as such. Report Lasna gas only when the reaction receipt is verified.
 
 If an automatic route stays open beyond its seven-day window, any Base account can send `recoverAutomaticAction(uint256)` to the vault. The measuring command identifies that receipt as Base recovery. Show a proxy callback for the successful cross-chain demo when that receipt is available.

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.29;
 
 import {Test} from "forge-std/Test.sol";
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {DeskCallback} from "../src/DeskCallback.sol";
 import {IOrderDecisions, SaleVault} from "../src/SaleVault.sol";
 import {RequestDesk} from "../src/RequestDesk.sol";
 import {OrderStatus, RouteClass, RoutePolicy} from "../src/RoutePolicy.sol";
@@ -18,15 +20,19 @@ contract VaultHandler is Test {
     SaleVault public immutable vault;
     RequestDesk private immutable desk;
     MockCallbackProxy private immutable proxy;
+    DeskCallback private immutable recipient;
+    address private constant REACTIVE = address(0xA4);
     address private constant ROUTER = address(0xB1);
     address[3] private buyers = [address(0xA1), address(0xA2), address(0xA3)];
 
     constructor(MockCallbackProxy proxy_) {
         proxy = proxy_;
         vm.etch(buyers[2], address(new UnpayableWallet()).code);
-        vault = new SaleVault(address(proxy_));
+        vault = new SaleVault();
         desk = new RequestDesk(vault, ROUTER);
+        recipient = new DeskCallback(IPayable(payable(address(proxy_))), REACTIVE, vault);
         vault.setDesk(IOrderDecisions(address(desk)));
+        vault.setCallbackRecipient(address(recipient));
     }
 
     function buyer(uint256 index) external view returns (address) {
@@ -60,9 +66,9 @@ contract VaultHandler is Test {
         desk.route(id, class, 9_000, digest);
         if (desk.automaticAction(id) != class) return;
         bytes memory payload = refund
-            ? abi.encodeCall(SaleVault.refund, (address(0), id))
-            : abi.encodeCall(SaleVault.redeliver, (address(0), id));
-        proxy.deliver(address(vault), RoutePolicy.CALLBACK_GAS, payload, address(this));
+            ? abi.encodeCall(DeskCallback.refund, (address(0), id))
+            : abi.encodeCall(DeskCallback.redeliver, (address(0), id));
+        proxy.deliver(address(recipient), RoutePolicy.CALLBACK_GAS, payload, REACTIVE);
     }
 
     function claim(uint256 buyerSeed) external {
@@ -109,7 +115,9 @@ contract RouteDeskInvariantTest is Test {
             if (status == OrderStatus.Redelivered) assertEq(deliveries, 2);
         }
         uint256 expectedCredits;
-        for (uint256 i; i < 3; ++i) expectedCredits += vault.refundCredit(handler.buyer(i));
+        for (uint256 i; i < 3; ++i) {
+            expectedCredits += vault.refundCredit(handler.buyer(i));
+        }
         assertEq(vault.totalRefundCredits(), expectedCredits);
         assertEq(vault.escrowed(), activePrincipal);
         assertEq(address(vault.escrow()).balance, activePrincipal + expectedCredits);

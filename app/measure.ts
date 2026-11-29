@@ -1,13 +1,56 @@
-import { createPublicClient, decodeFunctionData, getAddress, http, parseAbi, parseEventLogs } from 'viem';
+import { getAddress, parseEventLogs } from 'viem';
 import type { Hash } from 'viem';
 import {
-  blockRanges, callbackEvent, deliveryEvent, envAddress, openBase, recoveryEvent, refundEvent, routedEvent, saleEvent,
+  blockRanges, callbackRequestedEvent, deliveryEvent, openBase, openLasna, recoveryEvent, refundEvent, routedEvent,
+  saleEvent, vaultAbi,
 } from './chain.ts';
+import type { Base } from './chain.ts';
 
-const functions = parseAbi([
-  'function refund(address rvmId, uint256 orderId)',
-  'function redeliver(address rvmId, uint256 orderId)',
-]);
+async function measureReaction(base: Base, safeBlock: bigint, orderId: bigint, explicitHash?: Hash) {
+  if (!explicitHash && !process.env.REACTIVE_FROM_BLOCK) {
+    return { reaction: null, reactionStatus: 'not_requested' };
+  }
+  if (!process.env.LASNA_RPC_URL) return { reaction: null, reactionStatus: 'unavailable' };
+
+  const lasna = openLasna();
+  async function findReceipt() {
+    await lasna.verify();
+    if (explicitHash) return lasna.client.getTransactionReceipt({ hash: explicitHash });
+    if (lasna.fromBlock === undefined) return null;
+
+    const latest = await lasna.client.getBlockNumber();
+    for (const range of blockRanges(lasna.fromBlock, latest)) {
+      const logs = await lasna.client.getLogs({
+        ...range, address: lasna.address, event: callbackRequestedEvent,
+        args: { orderId, chainId: 84532n }, strict: true,
+      });
+      const match = logs.find((log) => !log.removed);
+      if (match) return lasna.client.getTransactionReceipt({ hash: match.transactionHash });
+    }
+    return null;
+  }
+
+  const receipt = await findReceipt().catch(() => undefined);
+  if (!receipt) return { reaction: null, reactionStatus: receipt === null ? 'not_observed' : 'unavailable' };
+
+  const recipient = await base.client.readContract({
+    address: base.vault, abi: vaultAbi, functionName: 'callbackRecipient', blockNumber: safeBlock,
+  });
+  const match = parseEventLogs({ abi: [callbackRequestedEvent], logs: receipt.logs, strict: true }).find((log) =>
+    getAddress(log.address) === lasna.address && log.args.orderId === orderId && log.args.chainId === 84532n
+      && getAddress(log.args.recipient) === getAddress(recipient) && (log.args.classId === 1 || log.args.classId === 2),
+  );
+  if (receipt.status !== 'success' || !match) {
+    throw new Error('The Lasna receipt has no matching successful CallbackRequested event.');
+  }
+  return {
+    reaction: {
+      hash: receipt.transactionHash, blockNumber: receipt.blockNumber, transactionGasUsed: receipt.gasUsed,
+      callbackGasLimit: match.args.gasLimit, action: match.args.classId === 1 ? 'refund' : 'redeliver',
+    },
+    reactionStatus: 'verified',
+  };
+}
 
 export async function measure(orderId: bigint, reactTransactionHash?: Hash) {
   const base = openBase();
@@ -52,37 +95,12 @@ export async function measure(orderId: bigint, reactTransactionHash?: Hash) {
     };
   }
 
-  let reaction = null;
-  const vmRpc = process.env.VM_REVIEW_RPC_URL || process.env.LASNA_RPC_URL;
-  const receipt = reactTransactionHash && vmRpc
-    ? await createPublicClient({ transport: http(vmRpc) }).getTransactionReceipt({ hash: reactTransactionHash })
-        .catch(() => undefined)
-    : undefined;
-  if (receipt) {
-    const emitter = process.env.VM_REVIEW_ADDRESS ? envAddress('VM_REVIEW_ADDRESS') : envAddress('REACTIVE_ADDRESS');
-    const logs = parseEventLogs({ abi: [callbackEvent], logs: receipt.logs, strict: true });
-    const match = logs.find((log) => {
-      if (getAddress(log.address) !== emitter || log.args.chainId !== 84532n
-          || getAddress(log.args.target) !== base.vault) return false;
-      try {
-        return decodeFunctionData({ abi: functions, data: log.args.payload }).args[1] === orderId;
-      } catch {
-        return false;
-      }
-    });
-    if (!match) throw new Error('The supplied reaction receipt has no matching Callback event.');
-    reaction = {
-      hash: receipt.transactionHash, blockNumber: receipt.blockNumber, transactionGasUsed: receipt.gasUsed,
-      callbackGasLimit: match.args.gasLimit, action: decodeFunctionData({ abi: functions, data: match.args.payload }).functionName,
-    };
-  }
-
-  const [sale, request, route, callback] = await Promise.all(
-    [saleHash, requestHash, routeHash, destinationHash].map(baseReceipt),
-  );
+  const [sale, request, route, callback, reaction] = await Promise.all([
+    baseReceipt(saleHash), baseReceipt(requestHash), baseReceipt(routeHash), baseReceipt(destinationHash),
+    measureReaction(base, safe.number, orderId, reactTransactionHash),
+  ]);
   return {
-    orderId, baseSafeBlock: safe.number, sale, request, route, reaction,
-    reactionStatus: reaction ? 'verified' : reactTransactionHash ? 'unavailable' : 'not_requested',
+    orderId, baseSafeBlock: safe.number, sale, request, route, ...reaction,
     callback, outcome, destinationExecution: destinationHash ? (recoveryHash === destinationHash ? 'base_recovery' : 'proxy_callback') : null,
     requestToRoutedSeconds: request && route ? route.timestamp - request.timestamp : null,
     routedToCallbackSeconds: route && callback ? callback.timestamp - route.timestamp : null,
