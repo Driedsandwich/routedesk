@@ -5,23 +5,26 @@ import { baseSepolia } from 'viem/chains';
 export const deskAbi = parseAbi([
   'function vault() view returns (address)',
   'function router() view returns (address)',
-  'function route(uint256 orderId, uint8 classId, uint16 confidence)',
-  'function decisions(uint256 orderId) view returns (bool routed, uint8 classId, uint16 confidence, uint64 routedAt)',
+  'function route(uint256 orderId, uint8 classId, uint16 confidence, bytes32 textDigest)',
+  'function decisions(uint256 orderId) view returns (bool routed, uint8 classId, uint16 confidence, uint64 routedAt, bool automatic)',
+  'function nextRouteAt(address buyer) view returns (uint64)',
+  'function requestDigest(uint256 orderId) view returns (bytes32)',
 ]);
 export const vaultAbi = parseAbi([
   'function AUTO_CAP() view returns (uint128)',
-  'function supportOpen(uint256 orderId) view returns (address buyer, bool open)',
+  'function supportOpen(uint256 orderId) view returns (address buyer, bool open, uint128 amount)',
   'function orders(uint256 orderId) view returns (address buyer, uint128 amount, uint64 supportUntil, uint8 status, uint8 deliveries, bytes32 item)',
   'function refundCredit(address buyer) view returns (uint256)',
 ]);
 export const requestEvent = parseAbiItem('event Request(uint256 indexed orderId, string text)');
-export const routedEvent = parseAbiItem('event Routed(uint256 indexed orderId, uint8 classId, uint16 confidence)');
+export const routedEvent = parseAbiItem('event Routed(uint256 indexed orderId, uint8 classId, uint16 confidence, uint64 routedAt, bool automatic)');
 export const saleEvent = parseAbiItem('event Sale(uint256 indexed orderId, address indexed buyer, uint128 amount, uint64 supportUntil)');
 export const deliveryEvent = parseAbiItem('event Delivery(uint256 indexed orderId, address indexed buyer, bytes32 indexed item, uint8 sequence, uint64 at)');
 export const refundEvent = parseAbiItem('event RefundCompleted(uint256 indexed orderId, address indexed buyer, uint128 amount, bool paidDirectly)');
+export const recoveryEvent = parseAbiItem('event AutomaticActionRecovered(uint256 indexed orderId, uint8 classId)');
 export const reviewEvent = parseAbiItem('event ReviewNeeded(uint256 indexed orderId, uint8 reason, uint8 classId, uint16 confidence)');
 export const callbackEvent = parseAbiItem('event Callback(uint256 indexed chainId, address indexed target, uint64 indexed gasLimit, bytes payload)');
-export const reviewReasons = ['model_review', 'low_confidence', 'above_cap', 'missing_sale', 'not_open'] as const;
+export const reviewReasons = ['model_review', 'low_confidence', 'above_cap', 'missing_sale', 'not_open', 'buyer_cooldown'] as const;
 
 export function env(name: string) {
   const value = process.env[name];
@@ -99,18 +102,22 @@ export function openVmReviews() {
   const client = createPublicClient({ transport: http(url), cacheTime: 0 });
 
   return async function observed(orderId?: bigint) {
-    const latest = await client.getBlockNumber();
     const found = new Map<bigint, VmReview>();
-    for (const range of blockRanges(from, latest)) {
-      const logs = await client.getLogs({ ...range, address, event: reviewEvent, args: { orderId }, strict: true });
-      for (const log of logs) {
-        const reason = reviewReasons[log.args.reason];
-        if (reason && !log.removed) {
-          found.set(log.args.orderId, {
-            reason, transactionHash: log.transactionHash, classId: log.args.classId, confidenceBps: log.args.confidence,
-          });
+    try {
+      const latest = await client.getBlockNumber();
+      for (const range of blockRanges(from, latest)) {
+        const logs = await client.getLogs({ ...range, address, event: reviewEvent, args: { orderId }, strict: true });
+        for (const log of logs) {
+          const reason = reviewReasons[log.args.reason];
+          if (reason && !log.removed) {
+            found.set(log.args.orderId, {
+              reason, transactionHash: log.transactionHash, classId: log.args.classId, confidenceBps: log.args.confidence,
+            });
+          }
         }
       }
+    } catch {
+      return undefined;
     }
     return found;
   };

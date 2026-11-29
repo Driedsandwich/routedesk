@@ -11,6 +11,18 @@ abstract contract BaseAction is TestnetDeployment {
     }
 }
 
+contract SetPurchaseAllowance is BaseAction {
+    function run() external {
+        checkBase();
+        SaleVault vault = SaleVault(payable(vm.envAddress("VAULT_ADDRESS")));
+        address buyer = vm.envAddress("BUYER_ADDRESS");
+        uint256 remaining = vm.envUint("BUYER_PURCHASE_ALLOWANCE");
+        vm.startBroadcast(vm.envUint("DEPLOYER_PRIVATE_KEY"));
+        vault.setPurchaseAllowance(buyer, remaining);
+        vm.stopBroadcast();
+    }
+}
+
 contract ListItem is BaseAction {
     function run() external {
         checkBase();

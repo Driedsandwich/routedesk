@@ -32,10 +32,11 @@ const block = {
 };
 const item = toHex('digital-postcard', { size: 32 });
 const samples = [
-  { id: 1n, amount: 1_000_000_000_000_000n, text: 'Can I have a refund or can you send another copy?', status: 1 },
-  { id: 2n, amount: 10_000_000_000_000_001n, text: 'Could you put the purchase money back in my account?', status: 1 },
-  { id: 3n, amount: 1_000_000_000_000_000n, text: 'Could you share a new link to my purchase?', status: 1 },
-  { id: 4n, amount: 1_000_000_000_000_000n, text: 'Could you put the purchase money back in my account?', status: 2 },
+  { id: 1n, amount: 1_000_000_000_000_000n, text: 'Can I have a refund or can you send another copy?', status: 1, automatic: false },
+  { id: 2n, amount: 10_000_000_000_000_001n, text: 'Could you put the purchase money back in my account?', status: 1, automatic: false },
+  { id: 3n, amount: 1_000_000_000_000_000n, text: 'Could you share a new link to my purchase?', status: 1, automatic: true },
+  { id: 4n, amount: 1_000_000_000_000_000n, text: 'Could you put the purchase money back in my account?', status: 2, automatic: true },
+  { id: 5n, amount: 1_000_000_000_000_000n, text: 'Could you share a new link to my purchase?', status: 1, automatic: false },
 ];
 const rpcMethods = new Set<string>();
 
@@ -52,7 +53,7 @@ function syntheticLog<T extends AbiEvent>(event: T, address: Address, orderId: b
 function reply(method: string, params: Record<string, unknown>[]) {
   rpcMethods.add(method);
   if (method === 'eth_chainId') return toHex(84532);
-  if (method === 'eth_blockNumber') return block.number;
+  if (method === 'eth_blockNumber') return '0x19';
   if (method === 'eth_getBlockByNumber' || method === 'eth_getBlockByHash') return block;
   if (method === 'eth_getTransactionReceipt') {
     return {
@@ -72,10 +73,11 @@ function reply(method: string, params: Record<string, unknown>[]) {
       ));
     }
     if (filter.address === desk && matches(routedEvent)) {
-      return list.map(({ id, text }) => {
+      return list.map(({ id, text, automatic }) => {
         const { classId, confidenceBps } = infer(text);
         return syntheticLog(routedEvent, desk, id, encodeAbiParameters(
-          [{ type: 'uint8' }, { type: 'uint16' }], [classId, confidenceBps],
+          [{ type: 'uint8' }, { type: 'uint16' }, { type: 'uint64' }, { type: 'bool' }],
+          [classId, confidenceBps, 1_700_000_000n, automatic],
         ));
       });
     }
@@ -118,7 +120,8 @@ function reply(method: string, params: Record<string, unknown>[]) {
         const prediction = row && infer(row.text);
         return encodeFunctionResult({
           abi: deskAbi, functionName: 'decisions',
-          result: prediction ? [true, prediction.classId, prediction.confidenceBps, 1_700_000_000n] : [false, 0, 0, 0n],
+          result: prediction ? [true, prediction.classId, prediction.confidenceBps, 1_700_000_000n, row.automatic]
+            : [false, 0, 0, 0n, false],
         });
       }
     }
@@ -140,7 +143,8 @@ function reply(method: string, params: Record<string, unknown>[]) {
       if (decoded.functionName === 'supportOpen') {
         const row = samples.find(({ id }) => id === decoded.args[0]);
         return encodeFunctionResult({
-          abi: vaultAbi, functionName: 'supportOpen', result: row ? [buyer, row.status === 1] : [zeroAddress, false],
+          abi: vaultAbi, functionName: 'supportOpen',
+          result: row ? [buyer, row.status === 1, row.amount] : [zeroAddress, false, 0n],
         });
       }
     }
@@ -160,7 +164,11 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
     const { id, method, params = [] } = JSON.parse(input);
     let response;
     try {
-      response = { id, jsonrpc: '2.0', result: reply(method, params) };
+      if (req.url === '/unavailable' && method === 'eth_getLogs') throw Error('ReactVM logs unavailable');
+      response = {
+        id, jsonrpc: '2.0',
+        result: req.url === '/unavailable' && method === 'eth_getTransactionReceipt' ? null : reply(method, params),
+      };
     } catch (error) {
       response = { id, jsonrpc: '2.0', error: { code: -32603, message: String(error) } };
     }
@@ -180,6 +188,16 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   assert.equal(queue.items[0].explanation.matchesRouted, true);
   assert.equal(queue.items[0].explanation.result.class, 'review');
   assert.equal(queue.nextAfterOrderId, '1');
+  const vmUnavailable = { ...readEnv, VM_REVIEW_RPC_URL: url + '/unavailable', VM_REVIEW_ADDRESS: reactive };
+  const fallbackQueue = JSON.parse((await exec(process.execPath, [cli, 'queue'], {
+    env: { ...vmUnavailable, VM_REVIEW_FROM_BLOCK: '10' },
+  })).stdout);
+  assert.equal(fallbackQueue.reactVmLogsConfigured, true);
+  assert.equal(fallbackQueue.reactVmLogsAvailable, false);
+  assert.deepEqual(
+    fallbackQueue.items.map(({ review }: { review: { reason: string } }) => review.reason),
+    ['model_review', 'above_cap', 'buyer_cooldown'],
+  );
   const measurement = JSON.parse((await exec(process.execPath, [cli, 'measure', '4'], { env: readEnv })).stdout);
   for (const step of ['sale', 'request', 'route', 'callback']) {
     assert.equal(measurement[step].hash, hash);
@@ -187,6 +205,12 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   }
   assert.deepEqual(measurement.outcome, { action: 'refund', paidDirectly: false });
   assert.equal(measurement.routedToCallbackSeconds, '0');
+  const fallbackMeasurement = JSON.parse((await exec(process.execPath, [cli, 'measure', '4', hash], {
+    env: vmUnavailable,
+  })).stdout);
+  assert.equal(fallbackMeasurement.reactionStatus, 'unavailable');
+  assert.equal(fallbackMeasurement.reaction, null);
+  assert.equal(fallbackMeasurement.callback.hash, measurement.callback.hash);
 
   const client = new Client({ name: 'routedesk-test', version: '1.0.0' });
   const transport = new StdioClientTransport({
@@ -206,7 +230,9 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
     return JSON.parse(content[0].text);
   }
   const next = await call('pending_reviews', { afterOrderId: '1' });
-  assert.deepEqual(next.items.map((row: { review: { reason: string } }) => row.review.reason), ['above_cap', 'missing_sale']);
+  assert.deepEqual(
+    next.items.map((row: { review: { reason: string } }) => row.review.reason), ['above_cap', 'missing_sale', 'buyer_cooldown'],
+  );
   assert.equal(next.items[1].review.source, 'observed_reactvm');
   const explanation = await call('route_explain', { orderId: '3' });
   assert.equal(explanation.explanation.matchesRouted, true);
@@ -222,5 +248,7 @@ test('CLI, stdio MCP, and the router checkpoint read simulated Base state withou
   await exec(process.execPath, [routerApp, '--once'], { env: daemonEnv });
   await exec(process.execPath, [routerApp, '--once'], { env: daemonEnv });
   assert.equal(await readFile(join(data, `84532-${desk}`, 'next-block'), 'utf8'), '21\n');
+  await exec(process.execPath, [routerApp, '--once'], { env: { ...daemonEnv, ROUTER_CONFIRMATION_DEPTH: '2' } });
+  assert.equal(await readFile(join(data, `84532-${desk}-latest-2`, 'next-block'), 'utf8'), '21\n');
   assert.ok(![...rpcMethods].some((method) => method.startsWith('eth_send')));
 });

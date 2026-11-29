@@ -2,7 +2,12 @@
 pragma solidity 0.8.28;
 
 import {AbstractCallback} from "reactive-lib/abstract-base/AbstractCallback.sol";
-import {OrderStatus, RoutePolicy} from "./RoutePolicy.sol";
+import {OrderStatus, RouteClass, RoutePolicy} from "./RoutePolicy.sol";
+
+interface IOrderDecisions {
+    function vault() external view returns (address);
+    function automaticAction(uint256 orderId) external view returns (RouteClass);
+}
 
 /// @dev Keeps purchase funds out of AbstractPayer's native billing balance.
 contract PurchaseEscrow {
@@ -38,6 +43,9 @@ contract SaleVault is AbstractCallback {
     error AboveAutoCap();
     error NoRefund();
     error InvalidProxy();
+    error InvalidDesk();
+    error NoPurchaseAllowance();
+    error PendingAutomaticAction();
 
     uint64 public constant SUPPORT_WINDOW = 7 days;
     uint128 public constant AUTO_CAP = RoutePolicy.AUTO_CAP;
@@ -56,17 +64,21 @@ contract SaleVault is AbstractCallback {
     event StateChanged(uint256 indexed orderId, OrderStatus status);
     event RefundCompleted(uint256 indexed orderId, address indexed buyer, uint128 amount, bool paidDirectly);
     event RefundClaimed(address indexed buyer, address indexed recipient, uint256 amount);
+    event PurchaseAllowanceSet(address indexed buyer, uint256 remaining);
+    event AutomaticActionRecovered(uint256 indexed orderId, RouteClass class);
 
     address public immutable merchant;
     PurchaseEscrow public immutable escrow;
+    IOrderDecisions public desk;
     uint256 public nextOrderId = 1;
     uint256 public escrowed;
     uint256 public totalRefundCredits;
     mapping(bytes32 item => uint128 price) public prices;
     mapping(uint256 orderId => Order order) public orders;
     mapping(address buyer => uint256 amount) public refundCredit;
+    mapping(address buyer => uint256 remaining) public purchaseAllowance;
 
-    constructor(address proxy) AbstractCallback(proxy) {
+    constructor(address proxy) payable AbstractCallback(proxy) {
         if (proxy == address(0)) revert InvalidProxy();
         merchant = msg.sender;
         escrow = new PurchaseEscrow();
@@ -77,6 +89,19 @@ contract SaleVault is AbstractCallback {
         _;
     }
 
+    function setDesk(IOrderDecisions desk_) external onlyMerchant {
+        if (address(desk) != address(0) || address(desk_).code.length == 0 || desk_.vault() != address(this)) {
+            revert InvalidDesk();
+        }
+        desk = desk_;
+    }
+
+    function setPurchaseAllowance(address buyer, uint256 remaining) external onlyMerchant {
+        if (address(desk) == address(0) || buyer == address(0)) revert InvalidSale();
+        purchaseAllowance[buyer] = remaining;
+        emit PurchaseAllowanceSet(buyer, remaining);
+    }
+
     function listItem(bytes32 item, uint128 price) external onlyMerchant {
         if (item == bytes32(0)) revert InvalidSale();
         prices[item] = price;
@@ -85,6 +110,9 @@ contract SaleVault is AbstractCallback {
     function buy(bytes32 item) external payable returns (uint256 orderId) {
         uint128 amount = prices[item];
         if (amount == 0 || msg.value != amount) revert InvalidSale();
+        uint256 remaining = purchaseAllowance[msg.sender];
+        if (remaining == 0) revert NoPurchaseAllowance();
+        purchaseAllowance[msg.sender] = remaining - 1;
         uint64 at = _timestamp();
         uint64 supportUntil = at + SUPPORT_WINDOW;
         orderId = nextOrderId++;
@@ -95,13 +123,16 @@ contract SaleVault is AbstractCallback {
         escrow.deposit{value: amount}();
     }
 
-    function supportOpen(uint256 orderId) external view returns (address buyer, bool open) {
+    function supportOpen(uint256 orderId) external view returns (address buyer, bool open, uint128 amount) {
         Order storage order = orders[orderId];
-        return (order.buyer, order.status == OrderStatus.Open && block.timestamp <= order.supportUntil);
+        return (order.buyer, order.status == OrderStatus.Open && block.timestamp <= order.supportUntil, order.amount);
     }
 
     function refund(address rvmId, uint256 orderId) external authorizedSenderOnly rvmIdOnly(rvmId) {
-        Order storage order = _callbackOrder(orderId);
+        _refund(orderId, _callbackOrder(orderId, RouteClass.Refund));
+    }
+
+    function _refund(uint256 orderId, Order storage order) private {
         order.status = OrderStatus.Refunded;
         escrowed -= order.amount;
         emit StateChanged(orderId, OrderStatus.Refunded);
@@ -114,7 +145,10 @@ contract SaleVault is AbstractCallback {
     }
 
     function redeliver(address rvmId, uint256 orderId) external authorizedSenderOnly rvmIdOnly(rvmId) {
-        Order storage order = _callbackOrder(orderId);
+        _redeliver(orderId, _callbackOrder(orderId, RouteClass.Redeliver));
+    }
+
+    function _redeliver(uint256 orderId, Order storage order) private {
         order.status = OrderStatus.Redelivered;
         order.deliveries = 2;
         emit StateChanged(orderId, OrderStatus.Redelivered);
@@ -130,12 +164,26 @@ contract SaleVault is AbstractCallback {
         escrow.release(recipient, amount);
     }
 
+    function recoverAutomaticAction(uint256 orderId) external {
+        Order storage order = orders[orderId];
+        if (order.status != OrderStatus.Open || block.timestamp <= order.supportUntil) revert IneligibleOrder();
+        RouteClass class = desk.automaticAction(orderId);
+        if (class == RouteClass.Review) revert IneligibleOrder();
+        if (order.amount > AUTO_CAP) revert AboveAutoCap();
+        if (class == RouteClass.Refund) _refund(orderId, order);
+        else _redeliver(orderId, order);
+        emit AutomaticActionRecovered(orderId, class);
+    }
+
     function settle(uint256 orderId, address payable recipient) external onlyMerchant {
         Order storage order = orders[orderId];
         if (
             block.timestamp <= order.supportUntil
                 || (order.status != OrderStatus.Open && order.status != OrderStatus.Redelivered)
         ) revert IneligibleOrder();
+        if (order.status == OrderStatus.Open && desk.automaticAction(orderId) != RouteClass.Review) {
+            revert PendingAutomaticAction();
+        }
         order.status = OrderStatus.Settled;
         escrowed -= order.amount;
         emit StateChanged(orderId, OrderStatus.Settled);
@@ -148,9 +196,10 @@ contract SaleVault is AbstractCallback {
         return uint64(block.timestamp);
     }
 
-    function _callbackOrder(uint256 orderId) private view returns (Order storage order) {
+    function _callbackOrder(uint256 orderId, RouteClass class) private view returns (Order storage order) {
         order = orders[orderId];
         if (order.status != OrderStatus.Open || block.timestamp > order.supportUntil) revert IneligibleOrder();
         if (order.amount > AUTO_CAP) revert AboveAutoCap();
+        if (desk.automaticAction(orderId) != class) revert IneligibleOrder();
     }
 }

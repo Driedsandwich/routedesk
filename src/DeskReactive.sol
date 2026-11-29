@@ -11,7 +11,7 @@ contract DeskReactive is AbstractReactive {
 
     uint256 public constant SALE_TOPIC = uint256(keccak256("Sale(uint256,address,uint128,uint64)"));
     uint256 public constant STATE_TOPIC = uint256(keccak256("StateChanged(uint256,uint8)"));
-    uint256 public constant ROUTED_TOPIC = uint256(keccak256("Routed(uint256,uint8,uint16)"));
+    uint256 public constant ROUTED_TOPIC = uint256(keccak256("Routed(uint256,uint8,uint16,uint64,bool)"));
     uint128 public constant AUTO_CAP = RoutePolicy.AUTO_CAP;
     uint16 public constant MIN_CONFIDENCE = RoutePolicy.MIN_CONFIDENCE;
 
@@ -19,6 +19,7 @@ contract DeskReactive is AbstractReactive {
         uint128 amount;
         OrderStatus status;
         bool decided;
+        address buyer;
     }
 
     event ReviewNeeded(uint256 indexed orderId, ReviewReason reason, RouteClass class, uint16 confidence);
@@ -26,8 +27,9 @@ contract DeskReactive is AbstractReactive {
     address public immutable desk;
     address public immutable vault;
     mapping(uint256 orderId => Shadow shadow) public orders;
+    mapping(address buyer => mapping(uint256 day => bool used)) private automaticDays;
 
-    constructor(address desk_, address vault_) {
+    constructor(address desk_, address vault_) payable {
         if (desk_ == address(0) || vault_ == address(0) || desk_ == vault_) revert InvalidEndpoints();
         desk = desk_;
         vault = vault_;
@@ -51,20 +53,21 @@ contract DeskReactive is AbstractReactive {
     function react(IReactive.LogRecord calldata log) external override vmOnly {
         if (log.chain_id != RoutePolicy.BASE_CHAIN || log.topic_1 == 0) return;
         if (log._contract == vault) {
-            if (log.topic_0 == SALE_TOPIC) _sale(log.topic_1, log.data);
+            if (log.topic_0 == SALE_TOPIC) _sale(log.topic_1, log.topic_2, log.data);
             if (log.topic_0 == STATE_TOPIC) _state(log.topic_1, log.data);
         } else if (log._contract == desk && log.topic_0 == ROUTED_TOPIC) {
             _route(log.topic_1, log.data);
         }
     }
 
-    function _sale(uint256 id, bytes calldata data) private {
-        if (data.length != 64) return;
+    function _sale(uint256 id, uint256 buyerTopic, bytes calldata data) private {
+        if (data.length != 64 || buyerTopic == 0 || buyerTopic > type(uint160).max) return;
         (uint256 amount, uint256 supportUntil) = abi.decode(data, (uint256, uint256));
         if (amount == 0 || amount > type(uint128).max || supportUntil > type(uint64).max) return;
         Shadow storage order = orders[id];
         if (order.amount != 0) return;
         order.amount = uint128(amount);
+        order.buyer = address(uint160(buyerTopic));
         if (order.status == OrderStatus.Missing) order.status = OrderStatus.Open;
     }
 
@@ -82,14 +85,19 @@ contract DeskReactive is AbstractReactive {
     }
 
     function _route(uint256 id, bytes calldata data) private {
-        if (data.length != 64) return;
-        (uint256 classWord, uint256 confidenceWord) = abi.decode(data, (uint256, uint256));
-        if (classWord > uint8(RouteClass.Redeliver) || confidenceWord > RoutePolicy.MAX_CONFIDENCE) return;
+        if (data.length != 128) return;
+        (uint256 classWord, uint256 confidenceWord, uint256 routedAt, uint256 automatic) =
+            abi.decode(data, (uint256, uint256, uint256, uint256));
+        if (
+            classWord > uint8(RouteClass.Redeliver) || confidenceWord > RoutePolicy.MAX_CONFIDENCE
+                || routedAt > type(uint64).max || automatic > 1
+        ) return;
         Shadow storage order = orders[id];
         if (order.decided) return;
         order.decided = true;
         RouteClass class = RouteClass(classWord);
         uint16 confidence = uint16(confidenceWord);
+        uint256 day = routedAt / 1 days;
 
         if (class == RouteClass.Review) {
             emit ReviewNeeded(id, ReviewReason.ModelReview, class, confidence);
@@ -101,7 +109,10 @@ contract DeskReactive is AbstractReactive {
             emit ReviewNeeded(id, ReviewReason.NotOpen, class, confidence);
         } else if (order.amount > AUTO_CAP) {
             emit ReviewNeeded(id, ReviewReason.AboveCap, class, confidence);
+        } else if (automatic == 0 || automaticDays[order.buyer][day]) {
+            emit ReviewNeeded(id, ReviewReason.BuyerCooldown, class, confidence);
         } else {
+            automaticDays[order.buyer][day] = true;
             bytes memory payload = class == RouteClass.Refund
                 ? abi.encodeCall(SaleVault.refund, (address(0), id))
                 : abi.encodeCall(SaleVault.redeliver, (address(0), id));

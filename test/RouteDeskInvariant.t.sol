@@ -2,8 +2,9 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
-import {SaleVault} from "../src/SaleVault.sol";
-import {OrderStatus} from "../src/RoutePolicy.sol";
+import {IOrderDecisions, SaleVault} from "../src/SaleVault.sol";
+import {RequestDesk} from "../src/RequestDesk.sol";
+import {OrderStatus, RouteClass, RoutePolicy} from "../src/RoutePolicy.sol";
 import {MockCallbackProxy} from "./MockTransport.sol";
 
 contract UnpayableWallet {
@@ -15,13 +16,17 @@ contract UnpayableWallet {
 contract VaultHandler is Test {
     bytes32 private constant ITEM = "digital-postcard";
     SaleVault public immutable vault;
+    RequestDesk private immutable desk;
     MockCallbackProxy private immutable proxy;
+    address private constant ROUTER = address(0xB1);
     address[3] private buyers = [address(0xA1), address(0xA2), address(0xA3)];
 
     constructor(MockCallbackProxy proxy_) {
         proxy = proxy_;
         vm.etch(buyers[2], address(new UnpayableWallet()).code);
         vault = new SaleVault(address(proxy_));
+        desk = new RequestDesk(vault, ROUTER);
+        vault.setDesk(IOrderDecisions(address(desk)));
     }
 
     function buyer(uint256 index) external view returns (address) {
@@ -32,6 +37,7 @@ contract VaultHandler is Test {
         address customer = buyers[buyerSeed % buyers.length];
         uint128 amount = uint128(bound(amountSeed, 1, 2 * vault.AUTO_CAP()));
         vault.listItem(ITEM, amount);
+        vault.setPurchaseAllowance(customer, 1);
         vm.deal(customer, customer.balance + amount);
         vm.prank(customer);
         vault.buy{value: amount}(ITEM);
@@ -41,12 +47,22 @@ contract VaultHandler is Test {
         uint256 last = vault.nextOrderId() - 1;
         if (last == 0) return;
         uint256 id = 1 + orderSeed % last;
-        (, uint128 amount, uint64 until, OrderStatus status,,) = vault.orders(id);
-        if (status != OrderStatus.Open || block.timestamp > until || amount > vault.AUTO_CAP()) return;
+        (address customer, uint128 amount, uint64 until, OrderStatus status,,) = vault.orders(id);
+        if (
+            status != OrderStatus.Open || block.timestamp > until || amount > vault.AUTO_CAP()
+                || block.timestamp < desk.nextRouteAt(customer) || desk.requested(id)
+        ) return;
+        RouteClass class = refund ? RouteClass.Refund : RouteClass.Redeliver;
+        vm.prank(customer);
+        desk.request(id, "Please help with my order.");
+        bytes32 digest = desk.requestDigest(id);
+        vm.prank(ROUTER);
+        desk.route(id, class, 9_000, digest);
+        if (desk.automaticAction(id) != class) return;
         bytes memory payload = refund
             ? abi.encodeCall(SaleVault.refund, (address(0), id))
             : abi.encodeCall(SaleVault.redeliver, (address(0), id));
-        proxy.deliver(address(vault), 150_000, payload, address(this));
+        proxy.deliver(address(vault), RoutePolicy.CALLBACK_GAS, payload, address(this));
     }
 
     function claim(uint256 buyerSeed) external {

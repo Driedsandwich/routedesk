@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createWalletClient, getAddress, http } from 'viem';
+import { createWalletClient, getAddress, http, keccak256, stringToHex } from 'viem';
 import type { Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { baseSepolia } from 'viem/chains';
@@ -19,7 +19,10 @@ async function run() {
   const router = await base.client.readContract({ address: base.desk, abi: deskAbi, functionName: 'router' });
   if (getAddress(router) !== account.address) throw new Error('The key must match the assigned desk router.');
   const wallet = createWalletClient({ chain: baseSepolia, account, transport: http(base.url) });
-  const directory = join(process.env.ROUTEDESK_DATA_DIR || '.routedesk', `84532-${base.desk.toLowerCase()}`);
+  const depth = process.env.ROUTER_CONFIRMATION_DEPTH;
+  const confirmations = depth === undefined ? undefined : parseUint(depth, 'ROUTER_CONFIRMATION_DEPTH');
+  const suffix = confirmations === undefined ? '' : `-latest-${confirmations}`;
+  const directory = join(process.env.ROUTEDESK_DATA_DIR || '.routedesk', `84532-${base.desk.toLowerCase()}${suffix}`);
   const cursorPath = join(directory, 'next-block');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let cursor = base.fromBlock;
@@ -37,27 +40,50 @@ async function run() {
   }
 
   async function poll() {
-    const safe = await base.client.getBlock({ blockTag: 'safe' });
-    for (const { fromBlock, toBlock } of blockRanges(cursor, safe.number)) {
+    // Persist only through the safe head so fast mode can revisit reorganized blocks.
+    const { number: checkpointHead } = await base.client.getBlock({ blockTag: 'safe' });
+    let scanHead = checkpointHead;
+    if (confirmations !== undefined) {
+      const latest = await base.client.getBlockNumber();
+      if (latest < confirmations) return;
+      scanHead = latest - confirmations;
+    }
+    for (const { fromBlock, toBlock } of blockRanges(cursor, scanHead)) {
       const logs = await base.requests(fromBlock, toBlock);
-      let rangeDone = true;
+      let next = checkpointHead < toBlock ? checkpointHead + 1n : toBlock + 1n;
       for (const log of logs) {
         if (log.removed) continue;
         const { orderId, text } = log.args;
-        const [[safeRouted], [, safeOpen]] = await Promise.all([
-          base.decision(orderId, safe.number), base.open(orderId, safe.number),
+        const [[confirmedRouted], [, confirmedOpen]] = await Promise.all([
+          base.decision(orderId, scanHead), base.open(orderId, scanHead),
         ]);
-        if (safeRouted || !safeOpen) continue;
-        rangeDone = false;
+        if (log.blockNumber < next) {
+          const [[safeRouted], [, safeOpen]] = scanHead === checkpointHead ? [[confirmedRouted], [, confirmedOpen]]
+            : await Promise.all([base.decision(orderId, checkpointHead), base.open(orderId, checkpointHead)]);
+          if (!safeRouted && safeOpen) next = log.blockNumber;
+        }
+        if (confirmedRouted || !confirmedOpen) continue;
 
-        const [[routed], [, open]] = await Promise.all([base.decision(orderId), base.open(orderId)]);
+        const [[routed], [buyer, open], tip] = await Promise.all([
+          base.decision(orderId), base.open(orderId), base.client.getBlock({ blockTag: 'latest' }),
+        ]);
         if (routed || !open) continue;
+        const textDigest = keccak256(stringToHex(text));
+        const [nextRouteAt, currentDigest] = await Promise.all([
+          base.client.readContract({
+            address: base.desk, abi: deskAbi, functionName: 'nextRouteAt', args: [buyer], blockNumber: tip.number,
+          }),
+          base.client.readContract({
+            address: base.desk, abi: deskAbi, functionName: 'requestDigest', args: [orderId], blockNumber: tip.number,
+          }),
+        ]);
+        if (tip.timestamp < nextRouteAt || currentDigest !== textDigest) continue;
 
         const { classId, confidenceBps } = infer(text);
         try {
           const { request } = await base.client.simulateContract({
             account, address: base.desk, abi: deskAbi, functionName: 'route',
-            args: [orderId, classId, confidenceBps],
+            args: [orderId, classId, confidenceBps, textDigest],
           });
           const hash = await wallet.writeContract(request);
           const receipt = await base.client.waitForTransactionReceipt({ hash, timeout: 60_000 });
@@ -69,9 +95,7 @@ async function run() {
           if (!alreadyRouted && stillOpen) throw error;
         }
       }
-      // Keep requests replayable until their decisions (or expiry) are in the safe view.
-      if (rangeDone && fromBlock === cursor) {
-        const next = toBlock + 1n;
+      if (fromBlock === cursor && next > cursor) {
         await saveCursor(next);
         cursor = next;
       }

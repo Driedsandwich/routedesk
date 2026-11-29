@@ -69,17 +69,29 @@ contract MockSystem is MockBilling {
 }
 
 contract MockCallbackProxy is MockBilling {
+    error CallbackGasTooLow();
+
+    uint64 public overhead = 25_000;
+    uint256 public deliveryFee;
+
+    function configureDelivery(uint64 overhead_, uint256 fee) external {
+        overhead = overhead_;
+        deliveryFee = fee;
+    }
+
     function deliver(address target, uint64 gasLimit, bytes memory payload, address rvmId) external {
         _requirePaid(target);
+        if (gasLimit <= overhead) revert CallbackGasTooLow();
         require(payload.length >= 36, "Missing RVM ID argument");
         assembly ("memory-safe") {
             mstore(add(payload, 36), rvmId)
         }
-        (bool ok, bytes memory result) = target.call{gas: gasLimit}(payload);
+        (bool ok, bytes memory result) = target.call{gas: gasLimit - overhead}(payload);
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(result, 32), mload(result))
             }
         }
+        IPayer(payable(target)).pay(deliveryFee);
     }
 }

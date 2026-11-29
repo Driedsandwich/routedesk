@@ -37,7 +37,7 @@ export function createReader() {
       }),
     ]);
     const [buyer, amountWei, supportUntil, statusId, deliveries, item] = record;
-    const [routed, classId, confidenceBps, routedAt] = route;
+    const [routed, classId, confidenceBps, routedAt, automatic] = route;
     if (buyer === zeroAddress) return undefined;
 
     const closedByCallback = statusId === 2 || deliveries === 2;
@@ -52,6 +52,8 @@ export function createReader() {
         review = { reason: 'low_confidence', source: 'base_policy_projection' };
       } else if (routed && amountWei > amountCap) {
         review = { reason: 'above_cap', source: 'base_policy_projection' };
+      } else if (routed && !automatic) {
+        review = { reason: 'buyer_cooldown', source: 'base_policy_projection' };
       } else if (routed && (expired || at.timestamp >= routedAt + callbackObservationWindow)) {
         review = { reason: 'callback_unobserved', source: 'base_order_state' };
       } else if (expired && !routed) {
@@ -62,7 +64,7 @@ export function createReader() {
       : routed ? 'awaiting_callback' : request ? 'awaiting_route' : 'no_request';
     return {
       orderId, buyer, amountWei, supportUntil, expired, status: orderStatuses[statusId], deliveries, item, stage,
-      route: routed ? { classId, class: classes[classId], confidenceBps, routedAt } : undefined,
+      route: routed ? { classId, class: classes[classId], confidenceBps, routedAt, automatic } : undefined,
       review,
       request: request ? { text: request.args.text, transactionHash: request.transactionHash } : undefined,
     };
@@ -105,7 +107,7 @@ export function createReader() {
       }
       const items = reviews.slice(0, limit);
       return {
-        baseSafeBlock: at.number, reactVmLogsConfigured: Boolean(vmReviews), items,
+        baseSafeBlock: at.number, reactVmLogsConfigured: Boolean(vmReviews), reactVmLogsAvailable: Boolean(observed), items,
         nextAfterOrderId: reviews.length > limit ? items.at(-1)?.orderId : null,
       };
     },

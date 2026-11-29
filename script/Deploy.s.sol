@@ -2,7 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Script} from "forge-std/Script.sol";
-import {SaleVault} from "../src/SaleVault.sol";
+import {IOrderDecisions, SaleVault} from "../src/SaleVault.sol";
 import {RequestDesk} from "../src/RequestDesk.sol";
 import {DeskReactive} from "../src/DeskReactive.sol";
 
@@ -27,8 +27,9 @@ contract DeployBase is TestnetDeployment {
         uint256 key = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address router = vm.envAddress("ROUTER_ADDRESS");
         vm.startBroadcast(key);
-        vault = new SaleVault(proxy);
+        vault = new SaleVault{value: vm.envOr("VAULT_TOPUP", uint256(0))}(proxy);
         desk = new RequestDesk(vault, router);
+        vault.setDesk(IOrderDecisions(address(desk)));
         vm.stopBroadcast();
     }
 }
@@ -37,14 +38,14 @@ contract DeployLasna is TestnetDeployment {
     function run() external returns (DeskReactive reactive) {
         string memory config = vm.readFile("config/chains.json");
         _requireChain(config, ".reactive.chainId");
-        address system = vm.parseJsonAddress(config, ".reactive.systemContract");
+        address system = vm.parseJsonAddress(config, ".reactive.reactiveLibSystemContract");
         if (system.code.length == 0) revert MissingContract(system);
 
         uint256 key = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address desk = vm.envAddress("DESK_ADDRESS");
         address vault = vm.envAddress("VAULT_ADDRESS");
         vm.startBroadcast(key);
-        reactive = new DeskReactive(desk, vault);
+        reactive = new DeskReactive{value: vm.envOr("REACTIVE_TOPUP", uint256(0))}(desk, vault);
         vm.stopBroadcast();
         if (reactive.isReactVm()) revert UnexpectedReactVmContext();
     }
