@@ -1,0 +1,73 @@
+{
+  "status": "complete",
+  "baseSepolia": {
+    "chainId": 84532,
+    "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+    "vaultAddress": "0x23466871D6a97e2CE24c974e053785c5Fe42C2Fd",
+    "fromBlock": "65244395",
+    "deskAddress": "0x24e495C6fCd49Aa6e94bb4751808527399EB227c",
+    "callbackAddress": "0xB7511396096F3250bBB54D2dbAE438c93262591B"
+  },
+  "lasna": {
+    "chainId": 5318007,
+    "systemContract": "0x8888888888888888888888888888888888888888",
+    "reactiveAddress": "0xc03E157C45fa1629894DacABF4b50A431bd5D0Ab",
+    "fromBlock": "9549929"
+  },
+  "transactions": {
+    "saleVault": {
+      "chainId": 84532,
+      "hash": "0xdfb1cdc565d3b5d75bc8ea639206a0e500f1fe2d6fcdf984eaab763b54af2a1c",
+      "blockNumber": "65244395",
+      "status": "1"
+    },
+    "requestDesk": {
+      "chainId": 84532,
+      "hash": "0x13c0de5c4638bda6d425d726167763607b1939afb5bd7fd50ad7187f141fc173",
+      "blockNumber": "65244405",
+      "status": "1"
+    },
+    "deskReactive": {
+      "chainId": 5318007,
+      "hash": "0x74d08296acd014a539be666177572649f648e1b7b911c709ec118c28ca1a9970",
+      "blockNumber": "9549929",
+      "status": "1"
+    },
+    "deskCallback": {
+      "chainId": 84532,
+      "hash": "0xc5475cabfb8066f3141465372bdf4c16e2bd270877821726582d25c8d3a5b756",
+      "blockNumber": "65244450",
+      "status": "1"
+    },
+    "setVaultDesk": {
+      "chainId": 84532,
+      "hash": "0x6734059624f4aa3d4113a113464b071ff3a6e6ee519a4ab09b48d78c044ad12a",
+      "blockNumber": "65244459",
+      "status": "1"
+    },
+    "setVaultCallback": {
+      "chainId": 84532,
+      "hash": "0x0ea829c186974b3a1c9452786b672ec6587d14d8b0f3ebe1b783f673f95bbf56",
+      "blockNumber": "65244466",
+      "status": "1"
+    },
+    "setReactiveCallback": {
+      "chainId": 5318007,
+      "hash": "0x4275ec2bc698fd2ee039a77676445c764d765efa8961940c3430fc129dfd9afc",
+      "blockNumber": "9549939",
+      "status": "1"
+    },
+    "depositReactive": {
+      "chainId": 5318007,
+      "hash": "0xf52a0cee57d4a210234230f6872a3ab0f80852e7ead14f9f5ad3334d76868f40",
+      "blockNumber": "9549943",
+      "status": "1"
+    },
+    "depositCallback": {
+      "chainId": 84532,
+      "hash": "0x458648085d54260dcde4875c98ac32fcb647ee31f0f990137a2be0c398c9af12",
+      "blockNumber": "65244514",
+      "status": "1"
+    }
+  }
+}
