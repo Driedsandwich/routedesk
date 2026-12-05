@@ -2,6 +2,22 @@
 
 RouteDesk helps a small digital shop sort short buyer requests into refunds, redelivery, and human review. Buyers with a merchant-granted purchase allowance buy a listed digital item using Base Sepolia ETH and submit one request per order. A small local neural network reads the message and publishes its classification and score. A Reactive contract checks that decision against the mirrored sale before it can trigger a refund or record a second delivery. The shop can inspect review cases and the features that influenced the score through the CLI or MCP.
 
+## Testnet run
+
+One run on 2026-11-29 UTC on Base Sepolia and Reactive Lasna with three buyer requests. A separate router key ran the small network locally (no external AI API) and wrote only `Routed`. Lasna checked each decision against the mirrored sale: the first request ended in a refund, the second in a redelivery, and the third was marked `ReviewNeeded` with no callback. For order 1 the record shows `Routed` at Base block 65245178 and the refund callback at block 65245184, 6 blocks apart (about 1.2 s at 200 ms blocks).
+
+| Order | Outcome | Request (Base Sepolia) | Routed (Base Sepolia) | Reaction (Lasna) | Callback (Base Sepolia) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Refund | `0xb12f960c…e622` | `0xc3abdf90…cb52` | `0xdd75d661…e29e` | `0xc25b1f66…ab85` |
+| 2 | Redelivery | `0x1af7b70c…b9c0` | `0xadcee36c…bfc8` | `0xd5ad2dd3…b37f` | `0x190c02fc…b8e6` |
+| 3 | Left for a human (`ReviewNeeded`) | `0x34669640…0eaa` | `0x0b9b3faa…6a56` | `0x8920dd55…a285` | none |
+
+The callback transactions carry `RefundCompleted` for order 1 and a second `Delivery` for order 2. One run each, so no latency distribution is claimed, and the evaluation numbers in this README come from synthetic data.
+
+Records: [`deployments/DEMO_RUN_2026-11-30.md`](deployments/DEMO_RUN_2026-11-30.md) (contract addresses, full hashes, buyer requests) and [`deployments/lasna-omni.json`](deployments/lasna-omni.json) (deployment transactions).
+
+Demo video: https://youtu.be/_xYpENEOr8I
+
 ## Why Reactive
 
 The router turns text into a signed `Routed` event. The Lasna system delivers that event and the vault's sale and state events to `DeskReactive`. The contract keeps the order mirror, checks the amount, confidence, and buyer allowance for automation, and either requests a callback through the system or emits a review event. On Base, `DeskCallback` authenticates both the proxy and the Lasna contract before forwarding an action to the vault. A cron job, keeper, or external bot would have to replace that event delivery, stateful policy execution, and callback authorization with an infrastructure and trust model of its own. The only off-chain writer in this design is the router, whose privileged permission is submitting classifications to its desk.
@@ -212,7 +228,7 @@ npm run --silent measure -- "$ORDER_ID" "$REACT_TRANSACTION_HASH"
 
 With Lasna logging configured, the first command finds `CallbackRequested` by order ID using `eth_getLogs`. The second fetches a specific Lasna receipt using `LASNA_RPC_URL` and `REACTIVE_ADDRESS`. The command verifies that the successful receipt contains a request from that Reactive contract for the given order, Base chain, and vault's configured `DeskCallback`. If the Lasna query fails, `reactionStatus` is `unavailable` and the command still reports Base receipts. A successful search with no request reports `not_observed`. `RefundCompleted` and sequence-two `Delivery` provide the destination evidence. The `destinationExecution` field reports `proxy_callback` or `base_recovery`. Wait for the Base events to be visible at the safe head. Latency fields are Base block timestamp differences.
 
-Use the [demo runbook](script/DEMO.md) to capture a submission under three minutes. Publish the deployment addresses, chain IDs, and observed transaction hashes with the video. Live deployment, receipts, and video remain unverified.
+Use the [demo runbook](script/DEMO.md) to capture a submission under three minutes. Publish the deployment addresses, chain IDs, and observed transaction hashes with the video. The addresses and hashes of the 2026-11-29 UTC run are in `deployments/DEMO_RUN_2026-11-30.md` and the video is linked under Testnet run.
 
 ## Limits
 
@@ -220,4 +236,4 @@ Use the [demo runbook](script/DEMO.md) to capture a submission under three minut
 - Only low-value orders are eligible for automation. The router key remains trusted to faithfully run the model and can publish a false score if compromised. Use a dedicated router. The Lasna system supplies origin records, and the Base recipient trusts the configured proxy and the authorized `DeskReactive` contract address.
 - Base requests are public and permanent. Keep private order or customer data out of the message. Delivery is an on-chain record for the listed digital SKU; serving, rotating, and revoking download credentials is outside this prototype.
 - Repeated buy-and-refund cycles spend operator gas and can cause debt. The vault starts with zero purchase allowance for every address and each approved purchase consumes a slot even after refund. The merchant must size grants to the router and transport budgets. Automatic actions share a daily cap across refund and redelivery per buyer. There is no purchase fee. The finite grants bound all sale-driven traffic, including purchases that never request support.
-- The review queue is read-only. The merchant handles review cases through existing support channels. A missing or out-of-order sale event sends the Lasna route to review. An authorized action that remains open after expiry requires a Base recovery transaction, paid by its sender. Lasna subscription delivery, real proxy dispatch, billing behavior, Lasna log visibility, and cross-network latency remain unverified on the testnets.
+- The review queue is read-only. The merchant handles review cases through existing support channels. A missing or out-of-order sale event sends the Lasna route to review. An authorized action that remains open after expiry requires a Base recovery transaction, paid by its sender. The testnet run recorded Lasna reactions and the refund and redelivery callbacks for three orders. Billing behavior, Lasna log visibility, and latency beyond one order's Base block gap remain unverified on the testnets.
