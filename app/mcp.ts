@@ -21,7 +21,7 @@ async function result(call: () => Promise<unknown>) {
 
 server.registerTool('pending_reviews', {
   description: 'List requests that need a human review, with the reason and features that influenced the model.',
-  inputSchema: { afterOrderId: id.optional(), limit: z.number().int().min(1).max(100).optional() },
+  inputSchema: z.object({ afterOrderId: id.optional(), limit: z.number().int().min(1).max(100).optional() }).strict(),
   annotations: readOnly,
 }, ({ afterOrderId, limit }) => result(() => createReader().pendingReviews(
   parseUint(afterOrderId ?? '0', 'afterOrderId'), limit ?? 25,
@@ -29,13 +29,13 @@ server.registerTool('pending_reviews', {
 
 server.registerTool('route_explain', {
   description: 'Read the recorded route and recompute which request features changed the model score.',
-  inputSchema: { orderId: id },
+  inputSchema: z.object({ orderId: id }).strict(),
   annotations: readOnly,
 }, ({ orderId }) => result(() => createReader().routeExplain(parseUint(orderId, 'orderId', 1n))));
 
 server.registerTool('order_state', {
   description: 'Read order, route, delivery count, and refund-credit state from Base Sepolia.',
-  inputSchema: { orderId: id },
+  inputSchema: z.object({ orderId: id }).strict(),
   annotations: readOnly,
 }, ({ orderId }) => result(() => createReader().orderState(parseUint(orderId, 'orderId', 1n))));
 
