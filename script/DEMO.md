@@ -3,7 +3,7 @@
 ## Before recording
 
 1. Install the pinned dependencies and export the testnet RPCs, deployer key, router address, and both provider deposit amounts from the [deployment instructions](../README.md#testnet-deployment).
-2. Run `./script/deploy-omni.sh` and export the contract addresses and starting blocks from `deployments/lasna-omni.json`. Verify the manifest reports `complete` before granting purchases. If the script stopped, use its saved stage receipts and any printed deployment hashes to locate the last confirmed step.
+2. The repository includes the manifest of an earlier run and the script stops if that file exists, so first run `mv -n deployments/lasna-omni.json deployments/lasna-omni.published.json`. Run `./script/deploy-omni.sh` and export the contract addresses and starting blocks from `deployments/lasna-omni.json`. Verify the manifest reports `complete` before granting purchases. If the script stopped, use its saved stage receipts and any printed deployment hashes to locate the last confirmed step.
 3. List a digital SKU costing at most 0.01 ETH. Give each of two controlled buyer addresses one purchase for the automatic paths. Grant one additional purchase for the review path if needed. Check contract funding and clear any debt.
 4. On deployment day, record the number and timestamp of the latest and safe Base blocks. Run the sample twice if the heads advance between calls.
 

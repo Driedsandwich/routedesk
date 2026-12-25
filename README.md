@@ -112,13 +112,15 @@ The threshold sent all 20 labeled review examples and 8 of 40 action examples to
 
 RouteDesk uses Base Sepolia (84532) for the origin and destination, and Reactive Lasna (5318007) for policy execution. The script checks both chain IDs and verifies code at the Base callback proxy and Lasna Omni system addresses in `config/chains.json`. The config also lists the supplied Ethereum Sepolia and Unichain Sepolia proxy addresses.
 
-1. Export `BASE_SEPOLIA_RPC_URL`, `LASNA_RPC_URL`, `DEPLOYER_PRIVATE_KEY`, and `ROUTER_ADDRESS`. The script uses one deployer across both chains. Fund it with Base Sepolia ETH and Lasna lREACT. Give the separate router account Base Sepolia ETH and expose its key only to the router process. Give each demo buyer Base Sepolia ETH for the purchase and gas. The Base Sepolia lREACT faucet address is in `config/chains.json`.
+1. Export `BASE_SEPOLIA_RPC_URL`, `LASNA_RPC_URL`, `DEPLOYER_PRIVATE_KEY`, and `ROUTER_ADDRESS`. The script uses one deployer across both chains. Fund it with Base Sepolia ETH and Lasna lREACT. Give the separate router account Base Sepolia ETH and expose its key only to the router process. Give each demo buyer Base Sepolia ETH for the purchase and gas. The Base Sepolia lREACT faucet address is in `config/chains.json`. Use fresh testnet-only keys that hold no other funds.
 
 2. Export positive integer wei amounts in `REACTIVE_TOPUP` (Lasna lREACT, for example `100000000000000000` for 0.1 lREACT) and `CALLBACK_TOPUP` (Base Sepolia ETH). The deployment uses Bash (tested with 3.2.39), `jq`, Foundry, and the pinned Omni library. It deploys `SaleVault` and `RequestDesk` on Base, `DeskReactive` on Lasna, then `DeskCallback` on Base. It links the Base contracts, sets the Lasna callback recipient, and funds both providers with `depositTo(address)`. The Lasna transactions use `forge create --broadcast` and `cast send` with a 100 gwei gas price (overridable via `LASNA_GAS_PRICE`).
 
    ```sh
    # Set this when using the local compiler binary.
    export ROUTEDESK_SOLC="$PWD/.tools/solc-0.8.29"
+   # The repository includes the manifest of the run above, and the script stops if that file exists.
+   mv -n deployments/lasna-omni.json deployments/lasna-omni.published.json
    ./script/deploy-omni.sh
 
    deployment=deployments/lasna-omni.json
